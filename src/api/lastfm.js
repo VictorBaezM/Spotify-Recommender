@@ -1,7 +1,5 @@
 import { LASTFM_API_KEY } from '../config';
 
-const delay = ms => new Promise(r => setTimeout(r, ms));
-
 async function lastfmFetch(params) {
   const url = new URL('https://ws.audioscrobbler.com/2.0/');
   Object.entries({ ...params, api_key: LASTFM_API_KEY, format: 'json' })

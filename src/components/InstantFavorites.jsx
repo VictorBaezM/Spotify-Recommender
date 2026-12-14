@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 
 export function InstantFavorites({ tracks, loading }) {
   const [activeTrackId, setActiveTrackId] = useState(null);
@@ -39,7 +39,7 @@ export function InstantFavorites({ tracks, loading }) {
       </div>
 
       <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1 custom-scrollbar">
-        {tracks.map((track, i) => {
+        {tracks.map((track) => {
           const isActive = activeTrackId === track.id;
           const artistName = track.artists?.[0]?.name ?? 'Unknown Artist';
           const trackName = track.name ?? 'Unknown Track';

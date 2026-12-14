@@ -1,5 +1,3 @@
-import React from 'react';
-
 export function LoginScreen({ onLogin, error }) {
   return (
     <div className="flex flex-col items-center justify-center min-h-[75vh] px-4 text-center relative">

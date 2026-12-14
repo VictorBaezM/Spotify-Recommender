@@ -2,7 +2,56 @@ import { refreshToken, getStoredToken } from '../auth/spotifyAuth';
 
 export const delay = ms => new Promise(r => setTimeout(r, ms));
 
-// Intelligent local cache helper with sessionStorage + Map fallback and custom TTL support
+const RATE_LIMIT_EXPIRY_KEY = 'spotify_rate_limit_expiry';
+const RATE_LIMIT_EVENT = 'spotify_rate_limit_updated';
+
+// Deduplicates concurrent token refresh requests (e.g. Promise.allSettled bursts)
+let inFlightRefresh = null;
+
+async function refreshAccessTokenSafely(token, tokenRef, log) {
+  if (!inFlightRefresh) {
+    inFlightRefresh = (async () => {
+      try {
+        const refreshed = await refreshToken(token);
+        if (tokenRef) tokenRef.current = refreshed;
+        return refreshed;
+      } catch (err) {
+        log(`Token refresh error: ${err.message || err}`);
+        return null;
+      } finally {
+        inFlightRefresh = null;
+      }
+    })();
+  }
+  const refreshed = await inFlightRefresh;
+  if (refreshed && tokenRef) {
+    tokenRef.current = refreshed;
+  }
+  return refreshed;
+}
+
+function setRateLimitCooldown(seconds) {
+  try {
+    const expiry = Date.now() + seconds * 1000;
+    sessionStorage.setItem(RATE_LIMIT_EXPIRY_KEY, expiry.toString());
+    window.dispatchEvent(new Event(RATE_LIMIT_EVENT));
+  } catch {
+    // Ignore storage unavailability in non-browser contexts
+  }
+}
+
+function clearRateLimitCooldown() {
+  try {
+    if (sessionStorage.getItem(RATE_LIMIT_EXPIRY_KEY)) {
+      sessionStorage.removeItem(RATE_LIMIT_EXPIRY_KEY);
+      window.dispatchEvent(new Event(RATE_LIMIT_EVENT));
+    }
+  } catch {
+    // Ignore storage unavailability in non-browser contexts
+  }
+}
+
+// Local cache helper with sessionStorage + Map fallback and custom TTL support
 const localCache = {
   get(key) {
     try {
@@ -24,7 +73,7 @@ const localCache = {
       return val.data;
     }
   },
-  set(key, data, ttlMs = 300_000) { // Default TTL is 5 minutes
+  set(key, data, ttlMs = 300_000) {
     const record = { data, timestamp: Date.now(), ttl: ttlMs };
     try {
       sessionStorage.setItem(`spotify_cache_${key}`, JSON.stringify(record));
@@ -32,12 +81,20 @@ const localCache = {
       this._memCache.set(key, record);
     }
   },
-  _memCache: new Map()
+  delete(key) {
+    this._memCache.delete(key);
+    try {
+      sessionStorage.removeItem(`spotify_cache_${key}`);
+    } catch {
+      // Ignore storage unavailability
+    }
+  },
+  _memCache: new Map(),
 };
 
 async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
   let token = tokenRef?.current ?? getStoredToken();
-  const log = tokenRef?.onLog || ((msg) => console.log(msg));
+  const log = options.onLog || tokenRef?.onLog || ((msg) => console.log(msg));
 
   if (!token) return null;
 
@@ -47,20 +104,15 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
       log('Proactive token refresh failed repeatedly. Stopping request.');
       return null;
     }
-    try {
-      log('Session expiring in < 60s. Proactively refreshing token...');
-      token = await refreshToken(token);
-      if (tokenRef) tokenRef.current = token;
-    } catch (err) {
-      log(`Proactive token refresh error: ${err.message || err}`);
-      return null;
-    }
+    log('Session expiring in < 60s. Proactively refreshing token...');
+    token = await refreshAccessTokenSafely(token, tokenRef, log);
+    if (!token) return null;
   }
 
   const method = options.method ?? 'GET';
   const headers = {
     Authorization: `Bearer ${token.access_token}`,
-    ...options.headers
+    ...options.headers,
   };
   const fetchOpts = { method, headers };
   if (options.body) {
@@ -77,42 +129,28 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
       log('Token rejected even after refresh. Stopping request.');
       return null;
     }
-    try {
-      log('Session expired (401). Reactively refreshing token and retrying...');
-      token = await refreshToken(token);
-      if (tokenRef) tokenRef.current = token;
-      return spotifyFetch(path, tokenRef, options, retryCount + 1); // Retry once
-    } catch (err) {
-      log(`Reactive token refresh error: ${err.message || err}`);
-      return null;
-    }
+    log('Session expired (401). Reactively refreshing token and retrying...');
+    const refreshed = await refreshAccessTokenSafely(token, tokenRef, log);
+    if (!refreshed) return null;
+    return spotifyFetch(path, tokenRef, options, retryCount + 1);
   }
 
   if (res.status === 429) {
-    const retryAfterHeader = res.headers.get('Retry-After');
+    const retryAfterHeader = res.headers?.get?.('Retry-After');
     const parsedRetryAfter = parseInt(retryAfterHeader, 10);
-    const isHeaderHidden = isNaN(parsedRetryAfter);
-    let retryAfter = isHeaderHidden ? 6 : parsedRetryAfter;
+    const isHeaderHidden = Number.isNaN(parsedRetryAfter);
+    const retryAfter = isHeaderHidden ? 6 : parsedRetryAfter;
 
-    if (retryCount >= 4) { // Increased retries to tolerate transient spikes
+    if (retryCount >= 4) {
       log('Rate limited repeatedly. Stopping request.');
-      try {
-        const cooldownSecs = isHeaderHidden ? 120 : retryAfter;
-        const expiry = Date.now() + cooldownSecs * 1000;
-        sessionStorage.setItem('spotify_rate_limit_expiry', expiry.toString());
-        window.dispatchEvent(new Event('spotify_rate_limit_updated'));
-      } catch {}
+      const cooldownSecs = isHeaderHidden ? 120 : retryAfter;
+      setRateLimitCooldown(cooldownSecs);
       throw new Error('RATE_LIMIT_EXCEEDED');
     }
 
-    try {
-      const waitSecs = retryAfter + Math.ceil(Math.pow(3, retryCount));
-      const expiry = Date.now() + waitSecs * 1000;
-      sessionStorage.setItem('spotify_rate_limit_expiry', expiry.toString());
-      window.dispatchEvent(new Event('spotify_rate_limit_updated'));
-    } catch {}
+    const waitSecs = retryAfter + Math.ceil(Math.pow(3, retryCount));
+    setRateLimitCooldown(waitSecs);
 
-    // Exponential backoff base 3 with randomized jitter to disperse concurrent retries
     const jitter = Math.random() * 1000;
     const wait = (retryAfter + Math.pow(3, retryCount)) * 1000 + jitter;
     log(`[429 Rate Limit] Spotify returned 429. Waiting ${Math.round(wait)}ms before retry ${retryCount + 1}...`);
@@ -121,6 +159,12 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
   }
 
   if (!res.ok) return null;
+
+  // Clear stale transient cooldown banner once Spotify accepts requests again
+  if (retryCount > 0) {
+    clearRateLimitCooldown();
+  }
+
   if (res.status === 204) {
     return { success: true };
   }
@@ -134,14 +178,12 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
 export async function getTopArtists(tokenRef, limit = 20, timeRange = 'medium_term') {
   const cacheKey = `top_artists_${limit}_${timeRange}`;
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] getTopArtists: limit=${limit}, range=${timeRange}`);
-    return cached;
-  }
+  if (cached) return cached;
+
   const data = await spotifyFetch(`/me/top/artists?limit=${limit}&time_range=${timeRange}`, tokenRef);
   const items = data?.items ?? [];
   if (items.length > 0) {
-    localCache.set(cacheKey, items, 120_000); // 2 minutes TTL
+    localCache.set(cacheKey, items, 120_000);
   }
   return items;
 }
@@ -150,14 +192,13 @@ export async function searchArtist(name, tokenRef) {
   const cleanName = name.toLowerCase().trim();
   const cacheKey = `search_artist_${cleanName}`;
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] searchArtist: "${name}"`);
-    return cached;
-  }
+  if (cached) return cached;
+
+  // Spotify 2026 Personal Tier search max limit is 10; limit=5 stays well within quota
   const data = await spotifyFetch(`/search?q=${encodeURIComponent(name)}&type=artist&limit=5`, tokenRef);
   const items = data?.artists?.items ?? [];
   if (items.length > 0) {
-    localCache.set(cacheKey, items, 300_000); // 5 minutes TTL
+    localCache.set(cacheKey, items, 300_000);
   }
   return items;
 }
@@ -165,14 +206,12 @@ export async function searchArtist(name, tokenRef) {
 export async function getTopTracks(tokenRef, limit = 50) {
   const cacheKey = `top_tracks_${limit}`;
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] getTopTracks: limit=${limit}`);
-    return cached;
-  }
+  if (cached) return cached;
+
   const data = await spotifyFetch(`/me/top/tracks?limit=${limit}`, tokenRef);
   const items = data?.items ?? [];
   if (items.length > 0) {
-    localCache.set(cacheKey, items, 120_000); // 2 minutes TTL
+    localCache.set(cacheKey, items, 120_000);
   }
   return items;
 }
@@ -180,14 +219,12 @@ export async function getTopTracks(tokenRef, limit = 50) {
 export async function getRecentlyPlayed(tokenRef, limit = 50) {
   const cacheKey = `recently_played_${limit}`;
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] getRecentlyPlayed: limit=${limit}`);
-    return cached;
-  }
+  if (cached) return cached;
+
   const data = await spotifyFetch(`/me/player/recently-played?limit=${limit}`, tokenRef);
-  const items = (data?.items ?? []).map(i => i.track);
+  const items = (data?.items ?? []).map(i => i.track).filter(Boolean);
   if (items.length > 0) {
-    localCache.set(cacheKey, items, 60_000); // 1 minute TTL for dynamic recently played
+    localCache.set(cacheKey, items, 60_000);
   }
   return items;
 }
@@ -195,37 +232,41 @@ export async function getRecentlyPlayed(tokenRef, limit = 50) {
 export async function getSavedTracks(tokenRef, maxPages = 4) {
   const cacheKey = `saved_tracks_${maxPages}`;
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] getSavedTracks: maxPages=${maxPages}`);
-    return cached;
-  }
+  if (cached) return cached;
+
   const tracks = [];
   for (let offset = 0; offset < maxPages * 50; offset += 50) {
     const data = await spotifyFetch(`/me/tracks?limit=50&offset=${offset}`, tokenRef);
     if (!data?.items?.length) break;
-    data.items.forEach(i => tracks.push(i.track));
+    data.items.forEach(i => {
+      if (i?.track) tracks.push(i.track);
+    });
+    if (data.items.length < 50) break;
     if (offset + 50 < maxPages * 50) {
-      await delay(100); // Small delay between pages to avoid burst
+      await delay(100);
     }
   }
   if (tracks.length > 0) {
-    localCache.set(cacheKey, tracks, 120_000); // 2 minutes TTL
+    localCache.set(cacheKey, tracks, 120_000);
   }
   return tracks;
 }
 
 export async function getArtistTracksViaSearch(artistName, tokenRef, limit = 10) {
+  // Spotify 2026 Personal Tier caps /search limit at 10
+  const safeLimit = Math.min(Math.max(1, limit), 10);
   const cleanName = artistName.toLowerCase().trim();
-  const cacheKey = `artist_tracks_${cleanName}_${limit}`;
+  const cacheKey = `artist_tracks_${cleanName}_${safeLimit}`;
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] getArtistTracksViaSearch: "${artistName}"`);
-    return cached;
-  }
-  const data = await spotifyFetch(`/search?q=artist:${encodeURIComponent(`"${artistName}"`)}&type=track&limit=${limit}`, tokenRef);
+  if (cached) return cached;
+
+  const data = await spotifyFetch(
+    `/search?q=artist:${encodeURIComponent(`"${artistName}"`)}&type=track&limit=${safeLimit}`,
+    tokenRef
+  );
   const items = data?.tracks?.items ?? [];
   if (items.length > 0) {
-    localCache.set(cacheKey, items, 300_000); // 5 minutes TTL
+    localCache.set(cacheKey, items, 300_000);
   }
   return items;
 }
@@ -241,122 +282,107 @@ export function clearCache() {
       }
     }
     keysToRemove.forEach(k => sessionStorage.removeItem(k));
-    console.log('[Cache] Spotify API cache cleared.');
   } catch {
-    // SessionStorage might not be available in environments like test
+    // Ignore storage unavailability in non-browser contexts
   }
 }
 
 export async function getCurrentUserId(tokenRef) {
   const cacheKey = 'current_user_id';
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log('[Cache Hit] getCurrentUserId');
-    return cached;
-  }
+  if (cached) return cached;
+
   const data = await spotifyFetch('/me', tokenRef);
   const userId = data?.id;
   if (userId) {
-    localCache.set(cacheKey, userId, 86400000); // 24 hours TTL
+    localCache.set(cacheKey, userId, 86_400_000);
   }
   return userId;
-}
-
-export async function getCurrentUserCountry(tokenRef) {
-  const cacheKey = 'current_user_country';
-  const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log('[Cache Hit] getCurrentUserCountry');
-    return cached;
-  }
-  const data = await spotifyFetch('/me', tokenRef);
-  const country = data?.country ?? 'US';
-  localCache.set(cacheKey, country, 86400000); // 24 hours TTL
-  return country;
-}
-
-export async function createPlaylist(userId, name, description, tokenRef) {
-  const log = tokenRef?.onLog || ((msg) => console.log(msg));
-  log(`[Spotify API] Creating playlist: "${name}"...`);
-
-  return spotifyFetch(`/users/${userId}/playlists`, tokenRef, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      name,
-      description,
-      public: true
-    })
-  });
-}
-
-export async function addTracksToPlaylist(playlistId, trackUris, tokenRef) {
-  const log = tokenRef?.onLog || ((msg) => console.log(msg));
-  log(`[Spotify API] Adding ${trackUris.length} tracks to playlist...`);
-
-  return spotifyFetch(`/playlists/${playlistId}/tracks`, tokenRef, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      uris: trackUris
-    })
-  });
 }
 
 export async function getUserPlaylists(tokenRef) {
   const cacheKey = 'user_playlists';
   const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log('[Cache Hit] getUserPlaylists');
-    return cached;
-  }
+  if (cached) return cached;
+
   const data = await spotifyFetch('/me/playlists?limit=50', tokenRef);
   const items = data?.items ?? [];
   if (items.length > 0) {
-    localCache.set(cacheKey, items, 30000); // 30 seconds cache
+    localCache.set(cacheKey, items, 30_000);
   }
   return items;
 }
 
-export async function replacePlaylistTracks(playlistId, trackUris, tokenRef) {
+// Spotify 2026 API: POST /me/playlists replaces removed POST /users/{user_id}/playlists
+export async function createPlaylist(name, description, tokenRef) {
   const log = tokenRef?.onLog || ((msg) => console.log(msg));
-  log(`[Spotify API] Replacing tracks in playlist: ${playlistId}...`);
+  log(`[Spotify API] Creating playlist: "${name}"...`);
 
-  return spotifyFetch(`/playlists/${playlistId}/tracks`, tokenRef, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json'
-    },
+  const created = await spotifyFetch('/me/playlists', tokenRef, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      uris: trackUris
-    })
+      name,
+      description,
+      public: true,
+    }),
+  });
+  if (created?.id) {
+    localCache.delete('user_playlists');
+  }
+  return created;
+}
+
+// Spotify 2026 API: PUT /playlists/{playlist_id} updates playlist metadata (name/description)
+export async function updatePlaylistDetails(playlistId, { name, description, isPublic }, tokenRef) {
+  const payload = {};
+  if (name !== undefined) payload.name = name;
+  if (description !== undefined) payload.description = description;
+  if (isPublic !== undefined) payload.public = isPublic;
+
+  return spotifyFetch(`/playlists/${playlistId}`, tokenRef, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   });
 }
 
+// Spotify 2026 API: POST /playlists/{playlist_id}/items replaces deprecated /tracks
+export async function addTracksToPlaylist(playlistId, trackUris, tokenRef) {
+  const log = tokenRef?.onLog || ((msg) => console.log(msg));
+  log(`[Spotify API] Adding ${trackUris.length} items to playlist...`);
+
+  return spotifyFetch(`/playlists/${playlistId}/items`, tokenRef, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uris: trackUris }),
+  });
+}
+
+// Spotify 2026 API: PUT /playlists/{playlist_id}/items replaces deprecated /tracks
+export async function replacePlaylistTracks(playlistId, trackUris, tokenRef) {
+  const log = tokenRef?.onLog || ((msg) => console.log(msg));
+  log(`[Spotify API] Replacing items in playlist: ${playlistId}...`);
+
+  return spotifyFetch(`/playlists/${playlistId}/items`, tokenRef, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uris: trackUris }),
+  });
+}
+
+// Best-effort batch track hydration; safely chunks at 50 and degrades gracefully if restricted in Personal Tier
 export async function getTracksDetails(trackIds, tokenRef) {
   if (!trackIds || trackIds.length === 0) return [];
-  // Max 50 IDs per request
-  const ids = trackIds.slice(0, 50).join(',');
-  const data = await spotifyFetch(`/tracks?ids=${ids}`, tokenRef);
-  return data?.tracks ?? [];
-}
+  const uniqueIds = [...new Set(trackIds.filter(Boolean))];
+  const hydrated = [];
 
-export async function getArtistTopTracks(artistId, tokenRef, market = 'US') {
-  const cacheKey = `artist_top_tracks_${artistId}_${market}`;
-  const cached = localCache.get(cacheKey);
-  if (cached) {
-    console.log(`[Cache Hit] getArtistTopTracks: ${artistId}`);
-    return cached;
+  for (let i = 0; i < uniqueIds.length; i += 50) {
+    const chunk = uniqueIds.slice(i, i + 50).join(',');
+    const data = await spotifyFetch(`/tracks?ids=${chunk}`, tokenRef);
+    if (data?.tracks?.length) {
+      hydrated.push(...data.tracks.filter(Boolean));
+    }
   }
-  const data = await spotifyFetch(`/artists/${artistId}/top-tracks?market=${market}`, tokenRef);
-  const items = data?.tracks ?? [];
-  if (items.length > 0) {
-    localCache.set(cacheKey, items, 300000); // 5 minutes TTL
-  }
-  return items;
+  return hydrated;
 }
-

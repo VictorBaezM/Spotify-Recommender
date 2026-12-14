@@ -4,6 +4,8 @@
   --color-spotify-green: #1db954;
   --color-spotify-black: #121212;
   --color-spotify-dark: #191919;
+  --color-neutral-850: #1f1f1f;
+  --color-neutral-750: #333333;
 }
 
 body {
@@ -47,6 +49,21 @@ body {
   }
 }
 
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .animate-fadeIn {
   animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-scaleIn {
+  animation: scaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

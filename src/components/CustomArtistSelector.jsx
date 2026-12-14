@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { searchArtist } from '../api/spotify';
 
 export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, onRemoveArtist }) {
@@ -20,17 +20,14 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
 
   // Debounced search logic
   useEffect(() => {
-    if (!query.trim()) {
-      setResults([]);
-      setIsSearching(false);
-      return;
-    }
+    const trimmed = query.trim();
+    if (!trimmed) return;
 
-    setIsSearching(true);
+    let cancelled = false;
     const delayDebounce = setTimeout(async () => {
       try {
-        const items = await searchArtist(query, tokenRef);
-        // Exclude already selected artists from search results
+        const items = await searchArtist(trimmed, tokenRef);
+        if (cancelled) return;
         const filtered = (items ?? []).filter(
           item => !selectedArtists.some(selected => selected.id === item.id)
         );
@@ -38,22 +35,39 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
       } catch (err) {
         console.error('Failed to search custom artists:', err);
       } finally {
-        setIsSearching(false);
+        if (!cancelled) {
+          setIsSearching(false);
+        }
       }
     }, 400); // 400ms debounce to protect rate limits
 
-    return () => clearTimeout(delayDebounce);
+    return () => {
+      cancelled = true;
+      clearTimeout(delayDebounce);
+    };
   }, [query, selectedArtists, tokenRef]);
+
+  const handleQueryChange = (e) => {
+    const nextValue = e.target.value;
+    setQuery(nextValue);
+    if (!nextValue.trim()) {
+      setResults([]);
+      setIsSearching(false);
+    } else {
+      setIsSearching(true);
+    }
+  };
 
   const handleSelectArtist = (artist) => {
     if (selectedArtists.length >= 5) return;
     onAddArtist({
       id: artist.id,
       name: artist.name,
-      images: artist.images
+      images: artist.images,
     });
     setQuery('');
     setResults([]);
+    setIsSearching(false);
   };
 
   const isRosterFull = selectedArtists.length >= 5;
@@ -111,13 +125,14 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
           <input
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={handleQueryChange}
             disabled={isRosterFull}
-            placeholder={isRosterFull ? "Your roster is full (5/5) — remove an artist to swap" : "Search Spotify catalog for artists... (e.g. MGMT)"}
+            placeholder={isRosterFull ? 'Your roster is full (5/5) — remove an artist to swap' : 'Search Spotify catalog for artists... (e.g. MGMT)'}
+            aria-label="Search Spotify artists"
             className={`w-full py-3 px-4 pl-11 rounded-2xl text-sm font-medium bg-neutral-950 border focus:outline-none transition-all duration-300 ${
               isRosterFull
-                ? "border-neutral-900 text-neutral-600 placeholder-neutral-700 cursor-not-allowed"
-                : "border-neutral-850 focus:border-emerald-500 text-white placeholder-neutral-500"
+                ? 'border-neutral-900 text-neutral-600 placeholder-neutral-700 cursor-not-allowed'
+                : 'border-neutral-850 focus:border-emerald-500 text-white placeholder-neutral-500'
             }`}
           />
           {/* Search Icon */}
@@ -139,7 +154,7 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
           </div>
         </div>
 
-        {/* Suggestion Dropdown suggestions */}
+        {/* Suggestion Dropdown */}
         {results.length > 0 && (
           <div className="absolute left-0 right-0 mt-2 z-50 rounded-2xl bg-neutral-950/95 border border-neutral-800 shadow-2xl backdrop-blur-xl max-h-60 overflow-y-auto overflow-x-hidden p-1.5 animate-fadeIn">
             {results.map(artist => {

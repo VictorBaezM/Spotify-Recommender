@@ -1,16 +1,40 @@
-# React + Vite
+# Spotify Recommender
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A 100% client-side Spotify discovery web app built with **React 19**, **Vite 8**, and **Tailwind CSS v4**. It combines your Spotify listening profile (or a Custom Blend of up to 5 hand-picked artists) with Last.fm co-listening similarity data to uncover unheard tracks and auto-sync them to a persistent `"My Co-Listening Mix"` playlist.
 
-Currently, two official plugins are available:
+## Key Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Passwordless Spotify PKCE OAuth 2.0** with CSRF `state` verification, proactive/reactive token refresh, and concurrent refresh deduplication.
+- **Auto Profile & Custom Blend Modes**: Switch seamlessly between automatic top-artist profiling (across `short_term`, `medium_term`, and `long_term`) or up to 5 manually searched seed artists.
+- **7-Step Co-Listening Engine**: Last.fm similarity aggregation → Spotify catalog fuzzy matching → artist-verified track search → listening history exclusion (`top`, `recently-played`, `saved`) → weighted scoring & ranking.
+- **Spotify 2026 Personal Tier Compatible**:
+  - Uses `POST /me/playlists`, `PUT /playlists/{id}`, `POST /playlists/{id}/items`, and `PUT /playlists/{id}/items`.
+  - Respects the 2026 `/search` `limit <= 10` cap and degrades gracefully when Personal Tier omits track/artist `popularity` fields.
+- **Rate-Limit Resilience**: `sessionStorage` + memory TTL caching, HTTP 429 exponential backoff with jitter, session-persistent cooldown timer, and a real-time System Diagnostic Console.
 
-## React Compiler
+## Local Setup
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+1. Create a `.env.local` file in the project root:
+   ```env
+   VITE_SPOTIFY_CLIENT_ID=your_spotify_client_id
+   VITE_LASTFM_API_KEY=your_lastfm_api_key
+   VITE_REDIRECT_URI=http://127.0.0.1:5173/
+   ```
+   *(Note: Spotify requires `127.0.0.1` instead of `localhost` for local OAuth redirect URIs.)*
+2. Install dependencies and run the dev server:
+   ```bash
+   npm ci
+   npm run dev
+   ```
 
-## Expanding the ESLint configuration
+## Scripts
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+- `npm run dev` — Start Vite dev server at `http://127.0.0.1:5173/`
+- `npm run lint` — Run ESLint across source, tests, and config
+- `npm run test:run` — Run full Vitest unit & integration test suite
+- `npm run build` — Build production bundle into `dist/`
+
+## CI/CD Verification
+
+- **`.github/workflows/ci.yml`** runs `lint`, `test:run`, and `build` on every push and pull request targeting `main`.
+- **`.github/workflows/deploy.yml`** gates GitHub Pages deployment behind a mandatory `verify` job (`npm run lint` + `npm run test:run`) before building and publishing `dist/`.

@@ -1,5 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getTopArtists, searchArtist, getArtistTracksViaSearch, clearCache, getArtistTopTracks, getUserPlaylists, replacePlaylistTracks, getTracksDetails } from '../api/spotify';
+import {
+  getTopArtists,
+  searchArtist,
+  getArtistTracksViaSearch,
+  getSavedTracks,
+  getCurrentUserId,
+  createPlaylist,
+  updatePlaylistDetails,
+  addTracksToPlaylist,
+  getUserPlaylists,
+  replacePlaylistTracks,
+  getTracksDetails,
+  clearCache,
+} from '../api/spotify';
 import * as spotifyAuth from '../auth/spotifyAuth';
 
 vi.mock('../auth/spotifyAuth', () => ({
@@ -7,11 +20,12 @@ vi.mock('../auth/spotifyAuth', () => ({
   getStoredToken: vi.fn(),
 }));
 
-describe('Spotify API Layer', () => {
+describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
   let tokenRef;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     clearCache();
     tokenRef = {
       current: {
@@ -24,7 +38,7 @@ describe('Spotify API Layer', () => {
     global.fetch = vi.fn();
   });
 
-  it('successfully fetches top artists', async () => {
+  it('successfully fetches top artists and caches result', async () => {
     const mockItems = [{ id: '1', name: 'Tame Impala' }];
     fetch.mockResolvedValueOnce({
       status: 200,
@@ -33,15 +47,17 @@ describe('Spotify API Layer', () => {
     });
 
     const artists = await getTopArtists(tokenRef);
+    const cachedArtists = await getTopArtists(tokenRef);
     expect(artists).toEqual(mockItems);
+    expect(cachedArtists).toEqual(mockItems);
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith(
       'https://api.spotify.com/v1/me/top/artists?limit=20&time_range=medium_term',
       expect.any(Object)
     );
   });
 
-  it('proactively refreshes token when close to expiry', async () => {
-    // Set token to expire in 30 seconds
+  it('proactively refreshes token once even under concurrent requests', async () => {
     tokenRef.current.expires_at = Date.now() + 30000;
     const refreshedToken = {
       access_token: 'new-token',
@@ -50,14 +66,18 @@ describe('Spotify API Layer', () => {
     };
     spotifyAuth.refreshToken.mockResolvedValueOnce(refreshedToken);
 
-    fetch.mockResolvedValueOnce({
+    fetch.mockResolvedValue({
       status: 200,
       ok: true,
       json: async () => ({ items: [] }),
     });
 
-    await getTopArtists(tokenRef);
-    expect(spotifyAuth.refreshToken).toHaveBeenCalled();
+    await Promise.all([
+      getTopArtists(tokenRef, 10, 'short_term'),
+      getTopArtists(tokenRef, 10, 'long_term'),
+    ]);
+
+    expect(spotifyAuth.refreshToken).toHaveBeenCalledTimes(1);
     expect(tokenRef.current.access_token).toBe('new-token');
   });
 
@@ -69,12 +89,8 @@ describe('Spotify API Layer', () => {
     };
     spotifyAuth.refreshToken.mockResolvedValueOnce(refreshedToken);
 
-    // First fetch fails with 401, second succeeds
     fetch
-      .mockResolvedValueOnce({
-        status: 401,
-        ok: false,
-      })
+      .mockResolvedValueOnce({ status: 401, ok: false })
       .mockResolvedValueOnce({
         status: 200,
         ok: true,
@@ -83,20 +99,18 @@ describe('Spotify API Layer', () => {
 
     const artists = await getTopArtists(tokenRef);
     expect(artists).toHaveLength(1);
-    expect(spotifyAuth.refreshToken).toHaveBeenCalled();
+    expect(spotifyAuth.refreshToken).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('handles 429 rate limit backoff and retries', async () => {
+  it('handles 429 rate limit backoff, retries, and clears stale cooldown on recovery', async () => {
     vi.useFakeTimers();
 
     fetch
       .mockResolvedValueOnce({
         status: 429,
         ok: false,
-        headers: {
-          get: (key) => (key.toLowerCase() === 'retry-after' ? '1' : null),
-        },
+        headers: { get: (key) => (key.toLowerCase() === 'retry-after' ? '1' : null) },
       })
       .mockResolvedValueOnce({
         status: 200,
@@ -105,62 +119,164 @@ describe('Spotify API Layer', () => {
       });
 
     const artistPromise = getTopArtists(tokenRef);
-
-    // Fast-forward timers to run the retried fetch
     await vi.runAllTimersAsync();
     const artists = await artistPromise;
 
     expect(artists).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(sessionStorage.getItem('spotify_rate_limit_expiry')).toBeNull();
     vi.useRealTimers();
   });
 
-  it('successfully fetches tracks via search', async () => {
-    const mockTracks = [{ id: 't1', name: 'Electric Feel' }];
+  it('throws RATE_LIMIT_EXCEEDED and persists cooldown expiry after repeated 429s', async () => {
+    vi.useFakeTimers();
+
+    fetch.mockResolvedValue({
+      status: 429,
+      ok: false,
+      headers: { get: (key) => (key.toLowerCase() === 'retry-after' ? '2' : null) },
+    });
+
+    const promise = getTopArtists(tokenRef);
+    const assertion = expect(promise).rejects.toThrow('RATE_LIMIT_EXCEEDED');
+    await vi.runAllTimersAsync();
+    await assertion;
+
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(Number(sessionStorage.getItem('spotify_rate_limit_expiry'))).toBeGreaterThan(Date.now());
+    vi.useRealTimers();
+  });
+
+  it('searches artists with Personal Tier safe limit=5', async () => {
+    const mockArtists = [{ id: 'a1', name: 'MGMT' }];
     fetch.mockResolvedValueOnce({
       status: 200,
       ok: true,
-      json: async () => ({
-        tracks: {
-          items: mockTracks
-        }
-      }),
+      json: async () => ({ artists: { items: mockArtists } }),
     });
 
-    const tracks = await getArtistTracksViaSearch('MGMT', tokenRef);
-    expect(tracks).toEqual(mockTracks);
+    const res = await searchArtist('MGMT', tokenRef);
+    expect(res).toEqual(mockArtists);
     expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining('q=artist:%22MGMT%22'),
+      'https://api.spotify.com/v1/search?q=MGMT&type=artist&limit=5',
       expect.any(Object)
     );
   });
 
-  it('successfully fetches artist top tracks directly', async () => {
+  it('clamps track search limit to 10 for Spotify 2026 Personal Tier', async () => {
     const mockTracks = [{ id: 't1', name: 'Electric Feel' }];
     fetch.mockResolvedValueOnce({
       status: 200,
       ok: true,
-      json: async () => ({
-        tracks: mockTracks
-      }),
+      json: async () => ({ tracks: { items: mockTracks } }),
     });
 
-    const tracks = await getArtistTopTracks('b1', tokenRef);
+    const tracks = await getArtistTracksViaSearch('MGMT', tokenRef, 25);
     expect(tracks).toEqual(mockTracks);
     expect(fetch).toHaveBeenCalledWith(
-      'https://api.spotify.com/v1/artists/b1/top-tracks?market=US',
+      expect.stringContaining('q=artist:%22MGMT%22&type=track&limit=10'),
       expect.any(Object)
     );
   });
 
-  it('successfully fetches user playlists', async () => {
+  it('paginates getSavedTracks and stops early on partial page', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => ({ items: [{ track: { id: 's1' } }, { track: { id: 's2' } }] }),
+    });
+
+    const saved = await getSavedTracks(tokenRef, 3);
+    expect(saved).toEqual([{ id: 's1' }, { id: 's2' }]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches current user ID via /me', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => ({ id: 'user-123' }),
+    });
+
+    const id = await getCurrentUserId(tokenRef);
+    expect(id).toBe('user-123');
+    expect(fetch).toHaveBeenCalledWith('https://api.spotify.com/v1/me', expect.any(Object));
+  });
+
+  it('creates playlists via Spotify 2026 POST /me/playlists endpoint', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 201,
+      ok: true,
+      json: async () => ({ id: 'p-new', name: 'My Co-Listening Mix' }),
+    });
+
+    const res = await createPlaylist('My Co-Listening Mix', 'Dynamic desc', tokenRef);
+    expect(res.id).toBe('p-new');
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.spotify.com/v1/me/playlists',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ name: 'My Co-Listening Mix', description: 'Dynamic desc', public: true }),
+      })
+    );
+  });
+
+  it('updates playlist description via PUT /playlists/{id} and handles 200/204', async () => {
+    fetch.mockResolvedValueOnce({ status: 204, ok: true });
+
+    const res = await updatePlaylistDetails('p1', { description: 'Updated seeds' }, tokenRef);
+    expect(res).toEqual({ success: true });
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.spotify.com/v1/playlists/p1',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ description: 'Updated seeds' }),
+      })
+    );
+  });
+
+  it('adds playlist items via Spotify 2026 POST /playlists/{id}/items endpoint', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 201,
+      ok: true,
+      json: async () => ({ snapshot_id: 'snap-add' }),
+    });
+
+    const res = await addTracksToPlaylist('p1', ['spotify:track:t1'], tokenRef);
+    expect(res).toEqual({ snapshot_id: 'snap-add' });
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.spotify.com/v1/playlists/p1/items',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ uris: ['spotify:track:t1'] }),
+      })
+    );
+  });
+
+  it('replaces playlist items via Spotify 2026 PUT /playlists/{id}/items endpoint', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => ({ snapshot_id: 'snap1' }),
+    });
+
+    const res = await replacePlaylistTracks('p1', ['spotify:track:t1'], tokenRef);
+    expect(res).toEqual({ snapshot_id: 'snap1' });
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.spotify.com/v1/playlists/p1/items',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ uris: ['spotify:track:t1'] }),
+      })
+    );
+  });
+
+  it('fetches user playlists', async () => {
     const mockPlaylists = [{ id: 'p1', name: 'My Co-Listening Mix' }];
     fetch.mockResolvedValueOnce({
       status: 200,
       ok: true,
-      json: async () => ({
-        items: mockPlaylists
-      }),
+      json: async () => ({ items: mockPlaylists }),
     });
 
     const playlists = await getUserPlaylists(tokenRef);
@@ -171,38 +287,18 @@ describe('Spotify API Layer', () => {
     );
   });
 
-  it('successfully replaces playlist tracks', async () => {
-    fetch.mockResolvedValueOnce({
-      status: 200,
-      ok: true,
-      json: async () => ({ snapshot_id: 'snap1' }),
-    });
-
-    const res = await replacePlaylistTracks('p1', ['spotify:track:t1'], tokenRef);
-    expect(res).toEqual({ snapshot_id: 'snap1' });
-    expect(fetch).toHaveBeenCalledWith(
-      'https://api.spotify.com/v1/playlists/p1/tracks',
-      expect.objectContaining({
-        method: 'PUT',
-        body: JSON.stringify({ uris: ['spotify:track:t1'] })
+  it('chunks batch track details in batches of 50 and degrades gracefully on 403', async () => {
+    const ids = Array.from({ length: 55 }, (_, i) => `t${i}`);
+    fetch
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({ tracks: [{ id: 't0', popularity: 85 }] }),
       })
-    );
-  });
+      .mockResolvedValueOnce({ status: 403, ok: false });
 
-  it('successfully fetches track details in batch', async () => {
-    const mockTracks = [{ id: 't1', name: 'Electric Feel', popularity: 85 }];
-    fetch.mockResolvedValueOnce({
-      status: 200,
-      ok: true,
-      json: async () => ({ tracks: mockTracks }),
-    });
-
-    const res = await getTracksDetails(['t1'], tokenRef);
-    expect(res).toEqual(mockTracks);
-    expect(fetch).toHaveBeenCalledWith(
-      'https://api.spotify.com/v1/tracks?ids=t1',
-      expect.any(Object)
-    );
+    const res = await getTracksDetails(ids, tokenRef);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(res).toEqual([{ id: 't0', popularity: 85 }]);
   });
 });
-

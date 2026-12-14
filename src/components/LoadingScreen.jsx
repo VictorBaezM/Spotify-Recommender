@@ -1,5 +1,3 @@
-import React from 'react';
-
 export function LoadingScreen({ step, progress, steps, logs }) {
   // Calculate percentage of pipeline completion
   const totalPercent = Math.round(((step >= 0 ? step : 0) / steps.length) * 100);

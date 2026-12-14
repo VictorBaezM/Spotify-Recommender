@@ -1,5 +1,3 @@
-import React from 'react';
-
 export function ErrorBanner({ error, onRetry, onChangeTimeRange, onLogout, cooldown }) {
   if (!error) return null;
 

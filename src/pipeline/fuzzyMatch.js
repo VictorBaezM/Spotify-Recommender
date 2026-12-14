@@ -54,6 +54,8 @@ export function artistMatchScore(lastfmName, spotifyName) {
 export function isAcceptableMatch(lastfmName, spotifyArtist) {
   const score = artistMatchScore(lastfmName, spotifyArtist.name);
   if (score < 0.60) return false;
-  if (score < 0.75 && spotifyArtist.popularity < 10) return false;
+  if (score < 0.75 && typeof spotifyArtist.popularity === 'number' && spotifyArtist.popularity < 10) {
+    return false;
+  }
   return true;
 }

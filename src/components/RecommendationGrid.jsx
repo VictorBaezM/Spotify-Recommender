@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { RecommendationCard } from './RecommendationCard';
 
 export function RecommendationGrid({
   recommendations,
+  seedArtists = [],
+  mode = 'auto',
   warnings,
   onDismissWarning,
   timeRange,
@@ -13,13 +15,18 @@ export function RecommendationGrid({
   isExporting,
   onExportPlaylist,
 }) {
-  const [sortBy, setSortBy] = useState('match'); // 'match' or 'popularity'
+  const [sortBy, setSortBy] = useState('match'); // 'match' | 'popularity' | 'title'
+
+  const hasPopularityData = recommendations.some(t => typeof t.popularity === 'number');
+  const effectiveSort = sortBy === 'popularity' && !hasPopularityData ? 'match' : sortBy;
 
   const sortedTracks = [...recommendations].sort((a, b) => {
-    if (sortBy === 'popularity') {
+    if (effectiveSort === 'popularity') {
       return (b.popularity ?? 0) - (a.popularity ?? 0);
     }
-    // Default sort by _score descending
+    if (effectiveSort === 'title') {
+      return (a.name ?? '').localeCompare(b.name ?? '');
+    }
     return (b._score ?? 0) - (a._score ?? 0);
   });
 
@@ -27,35 +34,48 @@ export function RecommendationGrid({
     <div className="w-full space-y-6">
       {/* Controls Header */}
       <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-xl bg-neutral-900/40 border border-neutral-800/80 backdrop-blur-md">
-        {/* Time Range Selector */}
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Profile Scope:</span>
-          <div className="inline-flex rounded-lg p-0.5 bg-neutral-950 border border-neutral-800" role="group">
-            {[
-              { id: 'short_term', label: 'Short Term' },
-              { id: 'medium_term', label: 'Medium Term' },
-              { id: 'long_term', label: 'Long Term' },
-            ].map(range => (
-              <button
-                key={range.id}
-                onClick={() => onChangeTimeRange(range.id)}
-                disabled={isPipelineRunning}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all duration-200 cursor-pointer ${
-                  timeRange === range.id
-                    ? 'bg-emerald-500 text-neutral-950 shadow font-bold'
-                    : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
-                }`}
-                aria-label={`Set scope to ${range.label}`}
+        {/* Time Range Selector (Auto Mode) or Active Seed Summary (Custom Mode) */}
+        {mode === 'auto' ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Profile Scope:</span>
+            <div className="inline-flex rounded-lg p-0.5 bg-neutral-950 border border-neutral-800" role="group">
+              {[
+                { id: 'short_term', label: 'Short Term' },
+                { id: 'medium_term', label: 'Medium Term' },
+                { id: 'long_term', label: 'Long Term' },
+              ].map(range => (
+                <button
+                  key={range.id}
+                  onClick={() => onChangeTimeRange(range.id)}
+                  disabled={isPipelineRunning}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all duration-200 cursor-pointer ${
+                    timeRange === range.id
+                      ? 'bg-emerald-500 text-neutral-950 shadow font-bold'
+                      : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
+                  }`}
+                  aria-label={`Set scope to ${range.label}`}
+                >
+                  {range.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Custom Seeds:</span>
+            {seedArtists.map(artist => (
+              <span
+                key={artist.id || artist.name}
+                className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
               >
-                {range.label}
-              </button>
+                {artist.name}
+              </span>
             ))}
           </div>
-        </div>
+        )}
 
         {/* Export and Sorting Controls */}
         <div className="flex flex-wrap items-center gap-4 justify-center md:justify-end">
-          {/* Export / Sync to Spotify Playlist Button */}
           {exportedPlaylistId ? (
             <div className="flex items-center gap-2">
               <span className="px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider bg-neutral-850 text-emerald-400 border border-emerald-500/20 select-none flex items-center gap-1.5 shadow">
@@ -79,8 +99,8 @@ export function RecommendationGrid({
               disabled={isExporting || isPipelineRunning}
               className={`px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider transition-all duration-250 flex items-center gap-1.5 shadow cursor-pointer ${
                 isExporting
-                  ? "bg-emerald-600/40 border border-emerald-500/30 text-emerald-300 animate-pulse cursor-wait"
-                  : "bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.03] active:scale-[0.97]"
+                  ? 'bg-emerald-600/40 border border-emerald-500/30 text-emerald-300 animate-pulse cursor-wait'
+                  : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.03] active:scale-[0.97]'
               }`}
             >
               {isExporting ? (
@@ -94,7 +114,7 @@ export function RecommendationGrid({
               ) : (
                 <>
                   <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                    <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm5.545 14.422c-.198.324-.622.427-.946.229-2.584-1.58-5.837-1.938-9.667-1.063-.37.085-.73-.153-.815-.523-.085-.369.153-.73.522-.815 4.195-.96 7.785-.556 10.677 1.213.324.198.427.622.229.959zm1.303-2.718c-.249.405-.783.535-1.188.286-2.957-1.817-7.466-2.344-10.957-1.285-.454.137-.929-.118-1.066-.572-.138-.454.118-.93.572-1.067 3.992-1.211 8.956-.622 12.363 1.472.405.25.535.783.286 1.186zm.109-2.839c-.298.487-.93.649-1.417.352-3.447-2.048-9.13-2.235-12.449-1.229-.543.165-1.114-.143-1.279-.687-.165-.543.143-1.114.687-1.279 3.948-1.198 10.218-.979 14.205 1.388.488.298.65.93.353 1.417z"/>
+                    <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm5.545 14.422c-.198.324-.622.427-.946.229-2.584-1.58-5.837-1.938-9.667-1.063-.37.085-.73-.153-.815-.523-.085-.369.153-.73.522-.815 4.195-.96 7.785-.556 10.677 1.213.324.198.427.622.229.959zm1.303-2.718c-.249.405-.783.535-1.188.286-2.957-1.817-7.466-2.344-10.957-1.285-.454.137-.929-.118-1.066-.572-.138-.454.118-.93.572-1.067 3.992-1.211 8.956-.622 12.363 1.472.405.25.535.783.286 1.186zm.109-2.839c-.298.487-.93.649-1.417.352-3.447-2.048-9.13-2.235-12.449-1.229-.543.165-1.114-.143-1.279-.687-.165-.543.143-1.114.687-1.279 3.948-1.198 10.218-.979 14.205 1.388.488.298.65.93.353 1.417z" />
                   </svg>
                   Sync with My Co-Listening Mix
                 </>
@@ -104,13 +124,14 @@ export function RecommendationGrid({
           <div className="flex items-center gap-2">
             <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Sort:</span>
             <select
-              value={sortBy}
+              value={effectiveSort}
               onChange={(e) => setSortBy(e.target.value)}
               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-neutral-950 text-neutral-200 border border-neutral-800 focus:outline-none focus:border-emerald-500 cursor-pointer"
               aria-label="Sort recommendations by"
             >
               <option value="match">Match Score</option>
-              <option value="popularity">Popularity</option>
+              {hasPopularityData && <option value="popularity">Popularity</option>}
+              <option value="title">Title (A–Z)</option>
             </select>
           </div>
 
@@ -170,9 +191,9 @@ export function RecommendationGrid({
       {/* Recommendations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {sortedTracks.map(track => (
-          <RecommendationCard 
-            key={track.id} 
-            track={track} 
+          <RecommendationCard
+            key={track.id}
+            track={track}
           />
         ))}
       </div>

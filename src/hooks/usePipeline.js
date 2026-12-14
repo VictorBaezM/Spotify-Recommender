@@ -1,5 +1,13 @@
 import { useRef, useState, useCallback } from 'react';
-import { getTopArtists, searchArtist, getArtistTopTracks, getArtistTracksViaSearch, getTopTracks, getRecentlyPlayed, getSavedTracks, getCurrentUserCountry, getTracksDetails } from '../api/spotify';
+import {
+  getTopArtists,
+  searchArtist,
+  getArtistTracksViaSearch,
+  getTopTracks,
+  getRecentlyPlayed,
+  getSavedTracks,
+  getTracksDetails,
+} from '../api/spotify';
 import { getSimilarArtists } from '../api/lastfm';
 import { aggregateSimilarArtists } from '../pipeline/aggregate';
 import { isAcceptableMatch, artistMatchScore } from '../pipeline/fuzzyMatch';
@@ -19,6 +27,43 @@ export const PIPELINE_STEPS = [
   'Ranking recommendations',
 ];
 
+function getNextTimeRange(tried) {
+  const order = ['medium_term', 'long_term', 'short_term'];
+  for (const range of order) {
+    if (!tried.has(range)) {
+      return range;
+    }
+  }
+  return null;
+}
+
+function formatRangeName(range) {
+  const names = {
+    medium_term: 'Medium Term',
+    long_term: 'Long Term',
+    short_term: 'Short Term',
+  };
+  return names[range] ?? range;
+}
+
+function shuffleFisherYates(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function trackBelongsToArtist(track, resolvedArtist) {
+  if (!track?.artists?.length) return false;
+  return track.artists.some(
+    a =>
+      (resolvedArtist.id && a.id === resolvedArtist.id) ||
+      artistMatchScore(resolvedArtist.name, a.name) >= 0.8
+  );
+}
+
 export function usePipeline(tokenRef) {
   const [step, setStep] = useState(-1);        // Current pipeline step index
   const [progress, setProgress] = useState(0); // 0–100 within current step
@@ -30,10 +75,9 @@ export function usePipeline(tokenRef) {
   const abortRef = useRef(false);
   const runIdRef = useRef(0);
 
-  const addWarning = (msg) => setWarnings(w => {
-    if (w.includes(msg)) return w;
-    return [...w, msg];
-  });
+  const addWarning = useCallback((msg) => {
+    setWarnings(w => (w.includes(msg) ? w : [...w, msg]));
+  }, []);
 
   const addLog = useCallback((msg) => {
     const time = new Date().toLocaleTimeString();
@@ -54,14 +98,27 @@ export function usePipeline(tokenRef) {
     setStep(0);
     setProgress(0);
 
-    // Share log callback with independent api layer via tokenRef
-    tokenRef.onLog = addLog;
+    // Non-mutating proxy around tokenRef so spotifyFetch gets logging and keeps tokenRef.current synced
+    const apiTokenContext = {
+      get current() {
+        return tokenRef.current;
+      },
+      set current(nextToken) {
+        tokenRef.current = nextToken;
+      },
+      onLog: addLog,
+    };
 
+    const isCustomMode = Boolean(customArtists && customArtists.length > 0);
     let currentTimeRange = initialTimeRange;
     const triedRanges = new Set([currentTimeRange]);
     let cachedExclusionSet = null;
 
-    addLog(`Pipeline triggered on time-range: ${formatRangeName(currentTimeRange)}.`);
+    addLog(
+      isCustomMode
+        ? `Pipeline triggered in Custom Blend mode (${customArtists.length} seed artists).`
+        : `Pipeline triggered on time-range: ${formatRangeName(currentTimeRange)}.`
+    );
 
     while (true) {
       if (currentRunId !== runIdRef.current || abortRef.current) return;
@@ -69,40 +126,37 @@ export function usePipeline(tokenRef) {
         // STEP 0: Top Artists (or Custom Artists if provided)
         setStep(0);
         setProgress(0);
-        
+
         let topArtists = [];
-        if (customArtists && customArtists.length > 0) {
+        if (isCustomMode) {
           addLog(`Step 0 (Custom Selection): Using ${customArtists.length} user-selected seed artists...`);
           topArtists = customArtists;
         } else {
           addLog(`Step 0: Scanning your top artists for ${formatRangeName(currentTimeRange)}...`);
-          topArtists = await getTopArtists(tokenRef, 20, currentTimeRange);
+          topArtists = await getTopArtists(apiTokenContext, 20, currentTimeRange);
           if (currentRunId !== runIdRef.current || abortRef.current) return;
-          
-          // RECOVERY: If top artists is empty, extract artists from their top/recent/saved tracks!
+
+          // RECOVERY: If top artists is empty, extract artists from top/recent/saved tracks
           if (!topArtists || !topArtists.length) {
-            addLog('Step 0: Spotify top artists list returned empty. Attempting to recover by extracting unique artists from your tracks history...');
+            addLog('Step 0: Spotify top artists list returned empty. Recovering from listening history tracks...');
             try {
               const [tracks1, tracks2, tracks3] = await Promise.allSettled([
-                getTopTracks(tokenRef, 30),
-                getRecentlyPlayed(tokenRef, 30),
-                getSavedTracks(tokenRef, 1)
-              ]).then(results => results.map(r => r.status === 'fulfilled' ? r.value : []));
+                getTopTracks(apiTokenContext, 30),
+                getRecentlyPlayed(apiTokenContext, 30),
+                getSavedTracks(apiTokenContext, 1),
+              ]).then(results => results.map(r => (r.status === 'fulfilled' ? r.value : [])));
 
               const uniqueArtists = new Map();
               const processTrack = (t) => {
-                if (t && t.artists && t.artists.length > 0) {
+                if (t?.artists?.length > 0) {
                   t.artists.forEach(art => {
                     if (art.name && !uniqueArtists.has(art.name)) {
-                      uniqueArtists.set(art.name, {
-                        name: art.name,
-                        id: art.id || ''
-                      });
+                      uniqueArtists.set(art.name, { name: art.name, id: art.id || '' });
                     }
                   });
                 }
               };
-              
+
               tracks1.forEach(processTrack);
               tracks2.forEach(processTrack);
               tracks3.forEach(processTrack);
@@ -110,7 +164,7 @@ export function usePipeline(tokenRef) {
               const extractedArtists = Array.from(uniqueArtists.values());
               if (extractedArtists.length > 0) {
                 topArtists = extractedArtists;
-                addLog(`Step 0 Success: Successfully extracted ${topArtists.length} unique artists from your listening history tracks.`);
+                addLog(`Step 0 Success: Extracted ${topArtists.length} unique artists from your listening history tracks.`);
               }
             } catch (err) {
               console.error('Failed to extract artists from tracks:', err);
@@ -119,18 +173,17 @@ export function usePipeline(tokenRef) {
           }
         }
 
-        // CYCLE TIME RANGES: If still empty, cycle ranges
         if (!topArtists || !topArtists.length) {
-          if (customArtists && customArtists.length > 0) {
+          if (isCustomMode) {
             setError({
               message: 'Your selected custom artists are invalid. Please try different ones!',
-              recoverable: true
+              recoverable: true,
             });
             setStep(-1);
             return;
           }
 
-          const nextRange = getNextTimeRange(currentTimeRange, triedRanges);
+          const nextRange = getNextTimeRange(triedRanges);
           if (nextRange) {
             const prevRange = currentTimeRange;
             currentTimeRange = nextRange;
@@ -140,10 +193,9 @@ export function usePipeline(tokenRef) {
             continue;
           }
 
-          // No listening history found on account
           setError({
             message: 'No listening history found on your Spotify account. Please listen to some music on Spotify and try again!',
-            recoverable: false
+            recoverable: false,
           });
           setStep(-1);
           return;
@@ -151,15 +203,13 @@ export function usePipeline(tokenRef) {
 
         addLog(`Step 0 Success: Retrieved ${topArtists.length} seed artists.`);
 
-        if (customArtists && customArtists.length > 0) {
-          // Keep custom artists list exactly, up to 5, without randomizing!
+        if (isCustomMode) {
           topArtists = customArtists.slice(0, 5);
         } else if (topArtists.length > 5) {
-          addLog(`Step 0 Optimization: Selecting 5 random artists from your top roster to optimize API budget and maximize recommendation variety.`);
-          const shuffled = [...topArtists].sort(() => 0.5 - Math.random());
-          topArtists = shuffled.slice(0, 5);
+          addLog('Step 0 Optimization: Selecting 5 random artists from your top roster to optimize API budget and maximize variety.');
+          topArtists = shuffleFisherYates(topArtists).slice(0, 5);
         }
-        
+
         addLog(`Step 0 Selected: ${topArtists.map(a => `"${a.name}"`).join(', ')}`);
         setSeedArtists(topArtists);
 
@@ -168,7 +218,6 @@ export function usePipeline(tokenRef) {
         setProgress(0);
         addLog('Step 1: Finding similar artists via Last.fm co-listening similarity...');
         const similarResultsMap = new Map();
-        let lastfmFailed = false;
 
         const isLastfmPlaceholder = !LASTFM_API_KEY || LASTFM_API_KEY === 'your_lastfm_key_here';
 
@@ -190,8 +239,7 @@ export function usePipeline(tokenRef) {
             await delay(150);
           }
         } else {
-          lastfmFailed = true;
-          addWarning('Last.fm API Key is a placeholder. Skipping Last.fm queries.');
+          addWarning('Last.fm API Key is missing or placeholder. Skipping Last.fm queries.');
           addLog('Step 1: Last.fm API Key is a placeholder. Skipping Last.fm co-listening checks.');
         }
 
@@ -204,7 +252,16 @@ export function usePipeline(tokenRef) {
         }
 
         if (candidates.length === 0) {
-          const nextRange = getNextTimeRange(currentTimeRange, triedRanges);
+          if (isCustomMode) {
+            setError({
+              message: 'Could not find similar artists on Last.fm for your selected custom artists. Try adding or swapping artists!',
+              recoverable: true,
+            });
+            setStep(-1);
+            return;
+          }
+
+          const nextRange = getNextTimeRange(triedRanges);
           if (nextRange) {
             const prevRange = currentTimeRange;
             currentTimeRange = nextRange;
@@ -214,10 +271,9 @@ export function usePipeline(tokenRef) {
             continue;
           }
 
-          // No similarities returned by Last.fm
           setError({
             message: 'Could not find similar artists for your listening profile on Last.fm. Please try a different time range!',
-            recoverable: true
+            recoverable: true,
           });
           setStep(-1);
           return;
@@ -225,7 +281,7 @@ export function usePipeline(tokenRef) {
 
         addLog(`Step 1 Success: Aggregated ${candidates.length} unique similar artist candidates.`);
 
-        // STEP 2: Resolve Last.fm/Related artists → Spotify IDs
+        // STEP 2: Resolve Last.fm similar artists -> Spotify IDs
         setStep(2);
         setProgress(0);
         const resolved = [];
@@ -237,7 +293,7 @@ export function usePipeline(tokenRef) {
           setProgress(progressPercent);
           addLog(`Step 2: Resolving similar artist ${i + 1}/${maxToResolve}: "${candidates[i].name}" (${progressPercent}%)`);
           try {
-            const results = await searchArtist(candidates[i].name, tokenRef);
+            const results = await searchArtist(candidates[i].name, apiTokenContext);
             if (currentRunId !== runIdRef.current || abortRef.current) return;
             await delay(600);
 
@@ -267,15 +323,15 @@ export function usePipeline(tokenRef) {
           addWarning(`Only ${resolved.length} artists could be matched to Spotify. Recommendations may be limited.`);
         }
         if (resolved.length === 0) {
-          if (customArtists && customArtists.length > 0) {
+          if (isCustomMode) {
             setError({
-              message: 'Could not match any of your custom selected artists to the Spotify catalog. Please make sure they are spelled correctly!',
-              recoverable: true
+              message: 'Could not match any similar artists to the Spotify catalog for your custom seeds. Try different artists!',
+              recoverable: true,
             });
             setStep(-1);
             return;
           }
-          const nextRange = getNextTimeRange(currentTimeRange, triedRanges);
+          const nextRange = getNextTimeRange(triedRanges);
           if (nextRange) {
             const prevRange = currentTimeRange;
             currentTimeRange = nextRange;
@@ -284,11 +340,10 @@ export function usePipeline(tokenRef) {
             addLog(`Step 2: No catalog matches on Spotify for ${formatRangeName(prevRange)}. Cycling to ${formatRangeName(nextRange)}...`);
             continue;
           }
-          
-          // Zero resolved similarity candidates matched on Spotify
+
           setError({
             message: 'Could not match any similar artists to the Spotify catalog. Please try a different time range!',
-            recoverable: true
+            recoverable: true,
           });
           setStep(-1);
           return;
@@ -296,10 +351,10 @@ export function usePipeline(tokenRef) {
 
         addLog(`Step 2 Success: Resolved ${resolved.length}/${maxToResolve} artists.`);
 
-        // STEP 3: Fetch candidate tracks
+        // STEP 3: Fetch candidate tracks via Search (Spotify 2026 Personal Tier compatible)
         setStep(3);
         setProgress(0);
-        const candidateTracks = [];
+        const candidateTrackMap = new Map();
         const maxToFetch = Math.min(resolved.length, 4);
         addLog(`Step 3: Querying tracks for ${maxToFetch} resolved Spotify artists...`);
         for (let i = 0; i < maxToFetch; i++) {
@@ -308,11 +363,19 @@ export function usePipeline(tokenRef) {
           setProgress(progressPercent);
           addLog(`Step 3: Fetching tracks for "${resolved[i].name}" ${i + 1}/${maxToFetch} (${progressPercent}%)`);
           try {
-            const tracks = await getArtistTracksViaSearch(resolved[i].name, tokenRef, 10);
+            const rawTracks = await getArtistTracksViaSearch(resolved[i].name, apiTokenContext, 10);
             if (currentRunId !== runIdRef.current || abortRef.current) return;
-            if (tracks) {
-              addLog(`Step 3 Match: Fetched ${tracks.length} tracks for "${resolved[i].name}".`);
-              tracks.slice(0, 10).forEach(t => candidateTracks.push({ ...t, _artistSimilarity: resolved[i]._lastfmScore }));
+            if (rawTracks && rawTracks.length > 0) {
+              const verifiedTracks = rawTracks.filter(t => trackBelongsToArtist(t, resolved[i]));
+              const selectedTracks = verifiedTracks.length > 0 ? verifiedTracks : rawTracks;
+              addLog(`Step 3 Match: Fetched ${selectedTracks.length} tracks for "${resolved[i].name}".`);
+              selectedTracks.slice(0, 10).forEach(t => {
+                if (!t?.id) return;
+                const existing = candidateTrackMap.get(t.id);
+                if (!existing || resolved[i]._lastfmScore > existing._artistSimilarity) {
+                  candidateTrackMap.set(t.id, { ...t, _artistSimilarity: resolved[i]._lastfmScore });
+                }
+              });
             } else {
               addLog(`Step 3 Match Failed: No tracks returned for artist "${resolved[i].name}".`);
             }
@@ -325,50 +388,58 @@ export function usePipeline(tokenRef) {
           await delay(600);
         }
 
-        // No track candidates retrieved for any matched artists on Spotify
+        const candidateTracks = Array.from(candidateTrackMap.values());
+
         if (candidateTracks.length === 0) {
           setError({
             message: 'Could not fetch any tracks for the matched artists on Spotify. Please try again!',
-            recoverable: true
+            recoverable: true,
           });
           setStep(-1);
           return;
         }
 
-        addLog(`Step 3 Success: Fetched ${candidateTracks.length} total tracks.`);
+        addLog(`Step 3 Success: Fetched ${candidateTracks.length} unique candidate tracks.`);
 
-        // Batch hydrate candidate track details to obtain actual popularity values
-        if (candidateTracks.length > 0) {
-          addLog('Step 3 Hydration: Hydrating track popularity scores via batch Spotify API...');
+        // Best-effort batch popularity hydration (only for tracks missing numeric popularity)
+        const idsNeedingPopularity = candidateTracks
+          .filter(t => typeof t.popularity !== 'number' && t.id)
+          .map(t => t.id);
+
+        if (idsNeedingPopularity.length > 0) {
+          addLog('Step 3 Hydration: Checking track popularity scores via batch Spotify API...');
           try {
-            const trackIds = candidateTracks.map(t => t.id).filter(Boolean);
-            const fullTracks = await getTracksDetails(trackIds, tokenRef);
+            const fullTracks = await getTracksDetails(idsNeedingPopularity, apiTokenContext);
             if (currentRunId !== runIdRef.current || abortRef.current) return;
             if (fullTracks && fullTracks.length > 0) {
-              const popularityMap = new Map(fullTracks.filter(Boolean).map(t => [t.id, t.popularity]));
+              const popularityMap = new Map(
+                fullTracks
+                  .filter(t => t && typeof t.popularity === 'number')
+                  .map(t => [t.id, t.popularity])
+              );
               candidateTracks.forEach(t => {
                 if (popularityMap.has(t.id)) {
                   t.popularity = popularityMap.get(t.id);
                 }
               });
-              addLog(`Step 3 Hydration Success: Successfully hydrated popularity for ${fullTracks.length} tracks.`);
+              addLog(`Step 3 Hydration Success: Hydrated popularity for ${popularityMap.size} tracks.`);
             }
           } catch (err) {
-            addLog(`Step 3 Hydration Warning: Failed to fetch track popularity: ${err.message || err}`);
+            addLog(`Step 3 Hydration Warning: Skipped popularity hydration: ${err.message || err}`);
           }
         }
 
-        // STEP 4: Build exclusion set (Cached!)
+        // STEP 4: Build exclusion set (Cached across range retries)
         setStep(4);
         setProgress(0);
         if (currentRunId !== runIdRef.current || abortRef.current) return;
         addLog('Step 4: Compiling listening history exclusion set to prevent duplicates...');
         if (!cachedExclusionSet) {
           const [topTracks, recentTracks, savedTracks] = await Promise.allSettled([
-            getTopTracks(tokenRef),
-            getRecentlyPlayed(tokenRef),
-            getSavedTracks(tokenRef),
-          ]).then(results => results.map(r => r.status === 'fulfilled' ? r.value : []));
+            getTopTracks(apiTokenContext),
+            getRecentlyPlayed(apiTokenContext),
+            getSavedTracks(apiTokenContext),
+          ]).then(results => results.map(r => (r.status === 'fulfilled' ? r.value : [])));
 
           if (currentRunId !== runIdRef.current || abortRef.current) return;
           if (!topTracks.length && !recentTracks.length) {
@@ -391,10 +462,10 @@ export function usePipeline(tokenRef) {
         addLog(`Step 5 Success: Retained ${fresh.length}/${candidateTracks.length} unheard tracks.`);
 
         if (fresh.length === 0) {
-          if (customArtists && customArtists.length > 0) {
+          if (isCustomMode) {
             addWarning("You've already heard all generated candidates for these custom artists! Showing them anyway.");
-            addLog("Step 5 Warning: User has heard all custom artist candidates. Disabling filter.");
-            
+            addLog('Step 5 Warning: User has heard all custom artist candidates. Disabling filter.');
+
             setStep(6);
             setProgress(0);
             const scored = candidateTracks.map(t => ({ ...t, _score: scoreTrack(t, t._artistSimilarity) }));
@@ -403,7 +474,7 @@ export function usePipeline(tokenRef) {
             setStep(-1);
             return;
           }
-          const nextRange = getNextTimeRange(currentTimeRange, triedRanges);
+          const nextRange = getNextTimeRange(triedRanges);
           if (nextRange) {
             const prevRange = currentTimeRange;
             currentTimeRange = nextRange;
@@ -412,12 +483,10 @@ export function usePipeline(tokenRef) {
             addLog(`Step 5: Already heard everything in ${formatRangeName(prevRange)}. Scanning ${formatRangeName(nextRange)}...`);
             continue;
           }
-          
-          // RESILIENT RECOVERY: If all ranges are exhausted and user has heard EVERYTHING we compiled:
-          // Instead of failing or popping up an error card, show all candidates unfiltered and add a warning!
+
           addWarning("You've already heard all generated candidates! Showing them anyway.");
-          addLog("Step 5 Warning: User has heard all compiled candidates. Disabling filter to prevent empty recommendations.");
-          
+          addLog('Step 5 Warning: User has heard all compiled candidates. Disabling filter to prevent empty recommendations.');
+
           setStep(6);
           setProgress(0);
           const scored = candidateTracks.map(t => ({ ...t, _score: scoreTrack(t, t._artistSimilarity) }));
@@ -436,10 +505,9 @@ export function usePipeline(tokenRef) {
         const ranked = rankTracks(scored, 25);
 
         setRecommendations(ranked);
-        setStep(-1); // Done
+        setStep(-1);
         addLog(`Pipeline finished successfully! Generated ${ranked.length} custom recommendations.`);
         return;
-
       } catch (err) {
         console.error('Pipeline error:', err);
         addLog(`Pipeline failed with exception: ${err.message || err}`);
@@ -460,29 +528,13 @@ export function usePipeline(tokenRef) {
         return;
       }
     }
-  }, [tokenRef, addLog, setSeedArtists]);
+  }, [tokenRef, addLog, addWarning]);
 
-  // Helper functions for automatic recovery cycling
-  function getNextTimeRange(current, tried) {
-    const order = ['medium_term', 'long_term', 'short_term'];
-    for (const range of order) {
-      if (!tried.has(range)) {
-        return range;
-      }
-    }
-    return null;
-  }
-
-  function formatRangeName(range) {
-    const names = {
-      'medium_term': 'Medium Term',
-      'long_term': 'Long Term',
-      'short_term': 'Short Term'
-    };
-    return names[range] ?? range;
-  }
-
-  const abort = useCallback(() => { runIdRef.current += 1; abortRef.current = true; setStep(-1); }, []);
+  const abort = useCallback(() => {
+    runIdRef.current += 1;
+    abortRef.current = true;
+    setStep(-1);
+  }, []);
 
   return { run, abort, step, progress, recommendations, seedArtists, error, warnings, logs, PIPELINE_STEPS };
 }
