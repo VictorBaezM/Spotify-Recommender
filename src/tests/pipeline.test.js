@@ -78,6 +78,7 @@ describe('Full pipeline integration', () => {
     spotifyApi.getTopTracks.mockResolvedValue([]);
     spotifyApi.getRecentlyPlayed.mockResolvedValue([]);
     spotifyApi.getSavedTracks.mockResolvedValue([]);
+    spotifyApi.getLastSpotifyError.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -188,6 +189,20 @@ describe('Full pipeline integration', () => {
     expect(result.current.error).toBeNull();
     expect(result.current.recommendations).toHaveLength(2);
     expect(result.current.warnings.some(w => w.includes('already heard'))).toBe(true);
+  });
+
+  it('fails fast with exact Spotify 403 error message instead of cycling time ranges', async () => {
+    spotifyApi.getTopArtists.mockResolvedValue([]);
+    spotifyApi.getLastSpotifyError.mockReturnValue({
+      status: 403,
+      message: 'User not registered in the Developer Dashboard',
+    });
+
+    const { result } = renderHook(() => usePipeline(tokenRef));
+    await runPipelineWithTimers(result.current.run, 'medium_term');
+
+    expect(result.current.error?.message).toContain('User not registered in the Developer Dashboard');
+    expect(spotifyApi.getTopArtists).toHaveBeenCalledTimes(1);
   });
 
   it('cancels an in-flight pipeline run cleanly via abort()', async () => {

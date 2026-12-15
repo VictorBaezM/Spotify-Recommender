@@ -11,6 +11,8 @@ import {
   getUserPlaylists,
   replacePlaylistTracks,
   getTracksDetails,
+  getLastSpotifyError,
+  AUTH_EXPIRED_EVENT,
   clearCache,
 } from '../api/spotify';
 import * as spotifyAuth from '../auth/spotifyAuth';
@@ -18,6 +20,7 @@ import * as spotifyAuth from '../auth/spotifyAuth';
 vi.mock('../auth/spotifyAuth', () => ({
   refreshToken: vi.fn(),
   getStoredToken: vi.fn(),
+  clearToken: vi.fn(),
 }));
 
 describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
@@ -287,7 +290,7 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
     );
   });
 
-  it('chunks batch track details in batches of 50 and degrades gracefully on 403', async () => {
+  it('chunks batch track details in batches of 50 and stops early on 403', async () => {
     const ids = Array.from({ length: 55 }, (_, i) => `t${i}`);
     fetch
       .mockResolvedValueOnce({
@@ -295,10 +298,56 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
         ok: true,
         json: async () => ({ tracks: [{ id: 't0', popularity: 85 }] }),
       })
-      .mockResolvedValueOnce({ status: 403, ok: false });
+      .mockResolvedValueOnce({
+        status: 403,
+        ok: false,
+        json: async () => ({ error: { status: 403, message: 'Forbidden' } }),
+      });
 
     const res = await getTracksDetails(ids, tokenRef);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(res).toEqual([{ id: 't0', popularity: 85 }]);
+    expect(getLastSpotifyError()).toEqual(
+      expect.objectContaining({ status: 403, message: 'Forbidden' })
+    );
+  });
+
+  it('falls back to legacy /users/{id}/playlists and /tracks routes if 2026 routes return 404', async () => {
+    fetch
+      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: { message: 'Not Found' } }) })
+      .mockResolvedValueOnce({ status: 201, ok: true, json: async () => ({ id: 'p-legacy' }) });
+
+    const created = await createPlaylist('My Co-Listening Mix', 'Desc', tokenRef, 'user-99');
+    expect(created.id).toBe('p-legacy');
+    expect(fetch).toHaveBeenLastCalledWith(
+      'https://api.spotify.com/v1/users/user-99/playlists',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    fetch
+      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: { message: 'Not Found' } }) })
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ snapshot_id: 'snap-legacy' }) });
+
+    const replaced = await replacePlaylistTracks('p-legacy', ['spotify:track:t1'], tokenRef);
+    expect(replaced).toEqual({ snapshot_id: 'snap-legacy' });
+    expect(fetch).toHaveBeenLastCalledWith(
+      'https://api.spotify.com/v1/playlists/p-legacy/tracks',
+      expect.objectContaining({ method: 'PUT' })
+    );
+  });
+
+  it('clears token and dispatches spotify_auth_expired when refresh fails', async () => {
+    const expiredHandler = vi.fn();
+    window.addEventListener(AUTH_EXPIRED_EVENT, expiredHandler);
+    spotifyAuth.refreshToken.mockRejectedValueOnce(new Error('invalid_grant'));
+
+    fetch.mockResolvedValueOnce({ status: 401, ok: false });
+
+    const res = await getTopArtists(tokenRef);
+    expect(res).toEqual([]);
+    expect(spotifyAuth.clearToken).toHaveBeenCalled();
+    expect(expiredHandler).toHaveBeenCalledTimes(1);
+
+    window.removeEventListener(AUTH_EXPIRED_EVENT, expiredHandler);
   });
 });

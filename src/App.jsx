@@ -16,6 +16,7 @@ import {
   addTracksToPlaylist,
   getUserPlaylists,
   replacePlaylistTracks,
+  getLastSpotifyError,
 } from './api/spotify';
 import { useRateLimitCooldown } from './hooks/useRateLimitCooldown';
 
@@ -79,18 +80,24 @@ function App() {
       if (playlist) {
         const res = await replacePlaylistTracks(playlist.id, trackUris, tokenRef);
         if (!res) {
-          throw new Error('Failed to replace items in existing Spotify playlist.');
+          const apiErr = getLastSpotifyError();
+          const detail = apiErr ? ` (HTTP ${apiErr.status}: ${apiErr.message})` : '';
+          throw new Error(`Failed to replace items in existing Spotify playlist${detail}.`);
         }
         // Best-effort dynamic description update for existing playlist
         await updatePlaylistDetails(playlist.id, { description: playlistDesc }, tokenRef).catch(() => null);
       } else {
-        const newPlaylist = await createPlaylist('My Co-Listening Mix', playlistDesc, tokenRef);
+        const newPlaylist = await createPlaylist('My Co-Listening Mix', playlistDesc, tokenRef, userId);
         if (!newPlaylist?.id) {
-          throw new Error('Failed to create Spotify playlist.');
+          const apiErr = getLastSpotifyError();
+          const detail = apiErr ? ` (HTTP ${apiErr.status}: ${apiErr.message})` : '';
+          throw new Error(`Failed to create Spotify playlist${detail}.`);
         }
         const res = await addTracksToPlaylist(newPlaylist.id, trackUris, tokenRef);
         if (!res) {
-          throw new Error('Failed to add items to the newly created Spotify playlist.');
+          const apiErr = getLastSpotifyError();
+          const detail = apiErr ? ` (HTTP ${apiErr.status}: ${apiErr.message})` : '';
+          throw new Error(`Failed to add items to the newly created Spotify playlist${detail}.`);
         }
         playlist = newPlaylist;
       }

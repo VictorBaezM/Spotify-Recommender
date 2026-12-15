@@ -1,12 +1,31 @@
-import { refreshToken, getStoredToken } from '../auth/spotifyAuth';
+import { refreshToken, getStoredToken, clearToken } from '../auth/spotifyAuth';
 
 export const delay = ms => new Promise(r => setTimeout(r, ms));
 
 const RATE_LIMIT_EXPIRY_KEY = 'spotify_rate_limit_expiry';
 const RATE_LIMIT_EVENT = 'spotify_rate_limit_updated';
+export const AUTH_EXPIRED_EVENT = 'spotify_auth_expired';
 
 // Deduplicates concurrent token refresh requests (e.g. Promise.allSettled bursts)
 let inFlightRefresh = null;
+let lastSpotifyError = null;
+
+export function getLastSpotifyError() {
+  return lastSpotifyError;
+}
+
+export function clearLastSpotifyError() {
+  lastSpotifyError = null;
+}
+
+function notifyAuthExpired() {
+  clearToken();
+  try {
+    window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+  } catch {
+    // Ignore in non-browser contexts
+  }
+}
 
 async function refreshAccessTokenSafely(token, tokenRef, log) {
   if (!inFlightRefresh) {
@@ -17,6 +36,7 @@ async function refreshAccessTokenSafely(token, tokenRef, log) {
         return refreshed;
       } catch (err) {
         log(`Token refresh error: ${err.message || err}`);
+        notifyAuthExpired();
         return null;
       } finally {
         inFlightRefresh = null;
@@ -92,6 +112,19 @@ const localCache = {
   _memCache: new Map(),
 };
 
+async function extractErrorMessage(res) {
+  try {
+    if (typeof res.json === 'function') {
+      const body = await res.json();
+      if (body?.error?.message) return body.error.message;
+      if (typeof body?.error === 'string') return body.error;
+    }
+  } catch {
+    // Body may be empty or non-JSON
+  }
+  return res.statusText || `HTTP ${res.status}`;
+}
+
 async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
   let token = tokenRef?.current ?? getStoredToken();
   const log = options.onLog || tokenRef?.onLog || ((msg) => console.log(msg));
@@ -102,6 +135,7 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
   if (token.expires_at - Date.now() < 60_000) {
     if (retryCount >= 1) {
       log('Proactive token refresh failed repeatedly. Stopping request.');
+      notifyAuthExpired();
       return null;
     }
     log('Session expiring in < 60s. Proactively refreshing token...');
@@ -126,7 +160,9 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
 
   if (res.status === 401) {
     if (retryCount >= 1) {
-      log('Token rejected even after refresh. Stopping request.');
+      log('Token rejected even after refresh. Clearing expired session.');
+      lastSpotifyError = { status: 401, method, path: cleanPath, message: 'Session expired' };
+      notifyAuthExpired();
       return null;
     }
     log('Session expired (401). Reactively refreshing token and retrying...');
@@ -145,6 +181,7 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
       log('Rate limited repeatedly. Stopping request.');
       const cooldownSecs = isHeaderHidden ? 120 : retryAfter;
       setRateLimitCooldown(cooldownSecs);
+      lastSpotifyError = { status: 429, method, path: cleanPath, message: 'Rate limit exceeded' };
       throw new Error('RATE_LIMIT_EXCEEDED');
     }
 
@@ -158,7 +195,14 @@ async function spotifyFetch(path, tokenRef, options = {}, retryCount = 0) {
     return spotifyFetch(path, tokenRef, options, retryCount + 1);
   }
 
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const message = await extractErrorMessage(res);
+    lastSpotifyError = { status: res.status, method, path: cleanPath, message };
+    log(`[Spotify API Error] ${method} ${cleanPath} (${res.status}): ${message}`);
+    return null;
+  }
+
+  lastSpotifyError = null;
 
   // Clear stale transient cooldown banner once Spotify accepts requests again
   if (retryCount > 0) {
@@ -255,13 +299,14 @@ export async function getSavedTracks(tokenRef, maxPages = 4) {
 export async function getArtistTracksViaSearch(artistName, tokenRef, limit = 10) {
   // Spotify 2026 Personal Tier caps /search limit at 10
   const safeLimit = Math.min(Math.max(1, limit), 10);
-  const cleanName = artistName.toLowerCase().trim();
+  const sanitizedName = artistName.replace(/"/g, '').trim();
+  const cleanName = sanitizedName.toLowerCase();
   const cacheKey = `artist_tracks_${cleanName}_${safeLimit}`;
   const cached = localCache.get(cacheKey);
   if (cached) return cached;
 
   const data = await spotifyFetch(
-    `/search?q=artist:${encodeURIComponent(`"${artistName}"`)}&type=track&limit=${safeLimit}`,
+    `/search?q=artist:${encodeURIComponent(`"${sanitizedName}"`)}&type=track&limit=${safeLimit}`,
     tokenRef
   );
   const items = data?.tracks?.items ?? [];
@@ -273,6 +318,7 @@ export async function getArtistTracksViaSearch(artistName, tokenRef, limit = 10)
 
 export function clearCache() {
   localCache._memCache.clear();
+  lastSpotifyError = null;
   try {
     const keysToRemove = [];
     for (let i = 0; i < sessionStorage.length; i++) {
@@ -313,12 +359,12 @@ export async function getUserPlaylists(tokenRef) {
   return items;
 }
 
-// Spotify 2026 API: POST /me/playlists replaces removed POST /users/{user_id}/playlists
-export async function createPlaylist(name, description, tokenRef) {
+// Spotify 2026 API: POST /me/playlists with automatic fallback to legacy /users/{userId}/playlists on 404/405
+export async function createPlaylist(name, description, tokenRef, userId = null) {
   const log = tokenRef?.onLog || ((msg) => console.log(msg));
   log(`[Spotify API] Creating playlist: "${name}"...`);
 
-  const created = await spotifyFetch('/me/playlists', tokenRef, {
+  const requestOpts = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -326,7 +372,14 @@ export async function createPlaylist(name, description, tokenRef) {
       description,
       public: true,
     }),
-  });
+  };
+
+  let created = await spotifyFetch('/me/playlists', tokenRef, requestOpts);
+  if (!created && userId && (lastSpotifyError?.status === 404 || lastSpotifyError?.status === 405)) {
+    log('[Spotify API] /me/playlists unavailable for this app tier; falling back to /users/{id}/playlists...');
+    created = await spotifyFetch(`/users/${encodeURIComponent(userId)}/playlists`, tokenRef, requestOpts);
+  }
+
   if (created?.id) {
     localCache.delete('user_playlists');
   }
@@ -347,31 +400,45 @@ export async function updatePlaylistDetails(playlistId, { name, description, isP
   });
 }
 
-// Spotify 2026 API: POST /playlists/{playlist_id}/items replaces deprecated /tracks
+// Spotify 2026 API: POST /playlists/{id}/items with automatic fallback to legacy /tracks on 404/405
 export async function addTracksToPlaylist(playlistId, trackUris, tokenRef) {
   const log = tokenRef?.onLog || ((msg) => console.log(msg));
   log(`[Spotify API] Adding ${trackUris.length} items to playlist...`);
 
-  return spotifyFetch(`/playlists/${playlistId}/items`, tokenRef, {
+  const requestOpts = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uris: trackUris }),
-  });
+  };
+
+  let res = await spotifyFetch(`/playlists/${playlistId}/items`, tokenRef, requestOpts);
+  if (!res && (lastSpotifyError?.status === 404 || lastSpotifyError?.status === 405)) {
+    log('[Spotify API] /items route unavailable; falling back to /tracks...');
+    res = await spotifyFetch(`/playlists/${playlistId}/tracks`, tokenRef, requestOpts);
+  }
+  return res;
 }
 
-// Spotify 2026 API: PUT /playlists/{playlist_id}/items replaces deprecated /tracks
+// Spotify 2026 API: PUT /playlists/{id}/items with automatic fallback to legacy /tracks on 404/405
 export async function replacePlaylistTracks(playlistId, trackUris, tokenRef) {
   const log = tokenRef?.onLog || ((msg) => console.log(msg));
   log(`[Spotify API] Replacing items in playlist: ${playlistId}...`);
 
-  return spotifyFetch(`/playlists/${playlistId}/items`, tokenRef, {
+  const requestOpts = {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ uris: trackUris }),
-  });
+  };
+
+  let res = await spotifyFetch(`/playlists/${playlistId}/items`, tokenRef, requestOpts);
+  if (!res && (lastSpotifyError?.status === 404 || lastSpotifyError?.status === 405)) {
+    log('[Spotify API] /items route unavailable; falling back to /tracks...');
+    res = await spotifyFetch(`/playlists/${playlistId}/tracks`, tokenRef, requestOpts);
+  }
+  return res;
 }
 
-// Best-effort batch track hydration; safely chunks at 50 and degrades gracefully if restricted in Personal Tier
+// Best-effort batch track hydration; safely chunks at 50 and stops early if restricted in Personal Tier
 export async function getTracksDetails(trackIds, tokenRef) {
   if (!trackIds || trackIds.length === 0) return [];
   const uniqueIds = [...new Set(trackIds.filter(Boolean))];
@@ -380,7 +447,8 @@ export async function getTracksDetails(trackIds, tokenRef) {
   for (let i = 0; i < uniqueIds.length; i += 50) {
     const chunk = uniqueIds.slice(i, i + 50).join(',');
     const data = await spotifyFetch(`/tracks?ids=${chunk}`, tokenRef);
-    if (data?.tracks?.length) {
+    if (!data) break;
+    if (data.tracks?.length) {
       hydrated.push(...data.tracks.filter(Boolean));
     }
   }

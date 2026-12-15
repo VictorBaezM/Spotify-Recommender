@@ -7,6 +7,8 @@ import {
   getRecentlyPlayed,
   getSavedTracks,
   getTracksDetails,
+  getLastSpotifyError,
+  clearLastSpotifyError,
 } from '../api/spotify';
 import { getSimilarArtists } from '../api/lastfm';
 import { aggregateSimilarArtists } from '../pipeline/aggregate';
@@ -132,9 +134,23 @@ export function usePipeline(tokenRef) {
           addLog(`Step 0 (Custom Selection): Using ${customArtists.length} user-selected seed artists...`);
           topArtists = customArtists;
         } else {
+          clearLastSpotifyError();
           addLog(`Step 0: Scanning your top artists for ${formatRangeName(currentTimeRange)}...`);
           topArtists = await getTopArtists(apiTokenContext, 20, currentTimeRange);
           if (currentRunId !== runIdRef.current || abortRef.current) return;
+
+          const topArtistsErr = getLastSpotifyError();
+          if ((!topArtists || !topArtists.length) && topArtistsErr?.status === 403) {
+            const detail = topArtistsErr.message || 'Access denied by Spotify API.';
+            addLog(`Step 0 Error: Spotify returned 403 Forbidden (${detail}).`);
+            setError({
+              message: `Spotify denied access (403: ${detail}). Try logging out and reconnecting, or confirm your Spotify account is whitelisted in the Developer Dashboard.`,
+              recoverable: true,
+              fallback: 'retry',
+            });
+            setStep(-1);
+            return;
+          }
 
           // RECOVERY: If top artists is empty, extract artists from top/recent/saved tracks
           if (!topArtists || !topArtists.length) {

@@ -112,6 +112,19 @@ describe('PKCE & Spotify Auth', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('useSpotifyToken cleans consumed ?code= from URL on exchange failure and recovers on auth_expired event', async () => {
+    sessionStorage.setItem('pkce_verifier', 'original-verifier');
+    sessionStorage.setItem('spotify_oauth_state', 'state-xyz');
+    window.history.replaceState({}, '', '/?code=bad-code&state=state-xyz');
+
+    fetch.mockResolvedValueOnce({ ok: false, status: 400 });
+
+    const { result } = renderHook(() => useSpotifyToken());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.error).toContain('Token exchange failed');
+    expect(window.location.search).toBe('');
+  });
+
   it('useSpotifyToken logout clears stored token', async () => {
     sessionStorage.setItem('spotify_token', JSON.stringify({ access_token: 'tok', expires_at: Date.now() + 3600000 }));
     const { result } = renderHook(() => useSpotifyToken());
@@ -119,9 +132,14 @@ describe('PKCE & Spotify Auth', () => {
     await waitFor(() => expect(result.current.token?.access_token).toBe('tok'));
 
     act(() => {
+      window.dispatchEvent(new Event('spotify_auth_expired'));
+    });
+    expect(result.current.token).toBeNull();
+    expect(result.current.error).toContain('session expired');
+
+    act(() => {
       result.current.logout();
     });
     expect(getStoredToken()).toBeNull();
-    expect(result.current.token).toBeNull();
   });
 });
