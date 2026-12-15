@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   getTopArtists,
   searchArtist,
+  searchPlaylists,
+  getPlaylistItems,
   getArtistTracksViaSearch,
   getSavedTracks,
   getCurrentUserId,
@@ -349,5 +351,56 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
     expect(expiredHandler).toHaveBeenCalledTimes(1);
 
     window.removeEventListener(AUTH_EXPIRED_EVENT, expiredHandler);
+  });
+
+  it('searches public playlists with clamped limit <= 10, filters null items, and caches results', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        playlists: {
+          items: [null, { id: 'pl-1', name: 'Mix 1' }, { id: null, name: 'Broken' }],
+        },
+      }),
+    });
+
+    const playlists = await searchPlaylists('Ado', tokenRef, 25);
+    const cached = await searchPlaylists('Ado', tokenRef, 25);
+    expect(playlists).toEqual([{ id: 'pl-1', name: 'Mix 1' }]);
+    expect(cached).toEqual([{ id: 'pl-1', name: 'Mix 1' }]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.spotify.com/v1/search?q=Ado&type=playlist&limit=10',
+      expect.any(Object)
+    );
+  });
+
+  it('fetches playlist items via /items (unwrapping entry.item) and falls back to /tracks on 404', async () => {
+    fetch
+      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: { message: 'Not Found' } }) })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          items: [
+            { item: { id: 't1', name: 'Song 1', artists: [{ id: 'a1', name: 'Ado' }] } },
+            { track: { id: 't2', name: 'Song 2', artists: [{ id: 'a2', name: 'YOASOBI' }] } },
+            { item: null },
+          ],
+        }),
+      });
+
+    const tracks = await getPlaylistItems('pl-abc', tokenRef, 40);
+    expect(tracks.map(t => t.id)).toEqual(['t1', 't2']);
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      'https://api.spotify.com/v1/playlists/pl-abc/items?limit=40',
+      expect.any(Object)
+    );
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      'https://api.spotify.com/v1/playlists/pl-abc/tracks?limit=40',
+      expect.any(Object)
+    );
   });
 });

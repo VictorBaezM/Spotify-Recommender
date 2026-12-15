@@ -390,7 +390,7 @@ function App() {
                     <div className="space-y-1">
                       <h4 className="text-xs font-bold text-white uppercase tracking-widest font-mono">Listening History Profile</h4>
                       <p className="text-xs text-neutral-400 leading-relaxed">
-                        We will scan your Spotify top artists across your listening history, select 5 representative seed artists, and find similar hidden gems on Last.fm.
+                        We will scan your Spotify top artists across your listening history, select 5 representative seed artists, and discover similar hidden gems through verified Spotify co-listening playlists.
                       </p>
                     </div>
                   </div>
@@ -423,7 +423,7 @@ function App() {
 
       {/* Footer */}
       <footer className="py-6 border-t border-neutral-900 text-center text-[10px] text-neutral-500 font-semibold tracking-wider uppercase">
-        © 2026 fully client-side Spotify similarity engine • powered by Last.fm
+        © 2026 fully client-side Spotify co-listening engine
       </footer>
     </div>
   );

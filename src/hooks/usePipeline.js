@@ -2,6 +2,8 @@ import { useRef, useState, useCallback } from 'react';
 import {
   getTopArtists,
   searchArtist,
+  searchPlaylists,
+  getPlaylistItems,
   getArtistTracksViaSearch,
   getTopTracks,
   getRecentlyPlayed,
@@ -10,7 +12,8 @@ import {
   getLastSpotifyError,
   clearLastSpotifyError,
 } from '../api/spotify';
-import { getSimilarArtists } from '../api/lastfm';
+import { getSimilarArtists, getLastLastfmError, clearLastLastfmError } from '../api/lastfm';
+import { findSpotifyCoListeningArtists } from '../pipeline/coListening';
 import { aggregateSimilarArtists } from '../pipeline/aggregate';
 import { isAcceptableMatch, artistMatchScore } from '../pipeline/fuzzyMatch';
 import { buildExclusionSet, filterCandidateTracks } from '../pipeline/filter';
@@ -21,7 +24,7 @@ const delay = ms => new Promise(r => setTimeout(r, ms));
 
 export const PIPELINE_STEPS = [
   'Fetching your top artists',
-  'Finding similar artists via Last.fm',
+  'Discovering co-listening artists on Spotify',
   'Resolving artists on Spotify',
   'Fetching candidate tracks',
   'Building your listening history',
@@ -229,34 +232,81 @@ export function usePipeline(tokenRef) {
         addLog(`Step 0 Selected: ${topArtists.map(a => `"${a.name}"`).join(', ')}`);
         setSeedArtists(topArtists);
 
-        // STEP 1: Last.fm similar artists
+        // STEP 1: Spotify-native co-listening discovery (with optional Last.fm Pro fallback)
         setStep(1);
         setProgress(0);
-        addLog('Step 1: Finding similar artists via Last.fm co-listening similarity...');
+        addLog('Step 1: Discovering co-listening artists via verified Spotify public playlists...');
         const similarResultsMap = new Map();
+        const directTracksByArtistKey = new Map();
 
+        const shouldAbort = () => currentRunId !== runIdRef.current || abortRef.current;
+        const coListeningDeps = {
+          searchPlaylists: (query, limit) => searchPlaylists(query, apiTokenContext, limit),
+          getPlaylistItems: (playlistId, limit) => getPlaylistItems(playlistId, apiTokenContext, limit),
+          getArtistTracksViaSearch: (name, limit) => getArtistTracksViaSearch(name, apiTokenContext, limit),
+          delay,
+        };
+
+        for (let i = 0; i < topArtists.length; i++) {
+          if (shouldAbort()) return;
+          const progressPercent = Math.round((i / topArtists.length) * 100);
+          setProgress(progressPercent);
+          addLog(`Step 1: Scanning co-listening playlists for "${topArtists[i].name}" (${progressPercent}%)`);
+          try {
+            const { similarArtists, directTracks, source } = await findSpotifyCoListeningArtists(
+              topArtists[i],
+              coListeningDeps,
+              { shouldAbort }
+            );
+            if (shouldAbort()) return;
+            if (similarArtists.length > 0) {
+              similarResultsMap.set(topArtists[i].name, similarArtists);
+              addLog(`Step 1 Match (${source}): Found ${similarArtists.length} co-listening artists for "${topArtists[i].name}".`);
+            }
+            for (const track of directTracks) {
+              for (const artist of track.artists ?? []) {
+                const key = artist.id || artist.name?.toLowerCase();
+                if (!key) continue;
+                const bucket = directTracksByArtistKey.get(key) ?? [];
+                if (!bucket.some(t => t.id === track.id)) {
+                  bucket.push(track);
+                  directTracksByArtistKey.set(key, bucket);
+                }
+              }
+            }
+          } catch (err) {
+            addLog(`Step 1: Spotify co-listening query failed for "${topArtists[i].name}": ${err.message || err}`);
+            if (err.message === 'RATE_LIMIT_EXCEEDED') {
+              throw err;
+            }
+          }
+          await delay(150);
+        }
+
+        // Optional Last.fm fallback only if Spotify co-listening returned zero artists and a key is configured
         const isLastfmPlaceholder = !LASTFM_API_KEY || LASTFM_API_KEY === 'your_lastfm_key_here';
-
-        if (!isLastfmPlaceholder) {
+        if (similarResultsMap.size === 0 && !isLastfmPlaceholder) {
+          clearLastLastfmError();
+          addLog('Step 1 Fallback: Checking optional Last.fm similarity API...');
           for (let i = 0; i < topArtists.length; i++) {
-            if (currentRunId !== runIdRef.current || abortRef.current) return;
-            const progressPercent = Math.round((i / topArtists.length) * 100);
-            setProgress(progressPercent);
-            addLog(`Step 1: Querying similarities for "${topArtists[i].name}" (${progressPercent}%)`);
+            if (shouldAbort()) return;
             try {
               const similar = await getSimilarArtists(topArtists[i].name);
-              if (currentRunId !== runIdRef.current || abortRef.current) return;
+              if (shouldAbort()) return;
               if (similar && similar.length > 0) {
                 similarResultsMap.set(topArtists[i].name, similar);
+              } else {
+                const lfmErr = getLastLastfmError();
+                if (lfmErr?.isProRequired) {
+                  addLog('Step 1 Fallback: Last.fm API requires a Pro subscription (HTTP 403). Skipping remaining Last.fm queries.');
+                  break;
+                }
               }
             } catch (err) {
-              addLog(`Step 1: Last.fm query failed for artist "${topArtists[i].name}": ${err.message || err}`);
+              addLog(`Step 1 Fallback: Last.fm query failed for "${topArtists[i].name}": ${err.message || err}`);
             }
             await delay(150);
           }
-        } else {
-          addWarning('Last.fm API Key is missing or placeholder. Skipping Last.fm queries.');
-          addLog('Step 1: Last.fm API Key is a placeholder. Skipping Last.fm co-listening checks.');
         }
 
         let candidates = [];
@@ -270,7 +320,7 @@ export function usePipeline(tokenRef) {
         if (candidates.length === 0) {
           if (isCustomMode) {
             setError({
-              message: 'Could not find similar artists on Last.fm for your selected custom artists. Try adding or swapping artists!',
+              message: 'Could not find co-listening artists on Spotify for your selected custom artists. Try adding or swapping artists!',
               recoverable: true,
             });
             setStep(-1);
@@ -282,53 +332,61 @@ export function usePipeline(tokenRef) {
             const prevRange = currentTimeRange;
             currentTimeRange = nextRange;
             triedRanges.add(currentTimeRange);
-            addWarning(`Last.fm returned no similar artists in ${formatRangeName(prevRange)}. Automatically scanning ${formatRangeName(nextRange)}...`);
-            addLog(`Step 1: No similarities found in ${formatRangeName(prevRange)}. Cycling to ${formatRangeName(nextRange)}...`);
+            addWarning(`No co-listening matches found in ${formatRangeName(prevRange)}. Automatically scanning ${formatRangeName(nextRange)}...`);
+            addLog(`Step 1: No co-listening artists found in ${formatRangeName(prevRange)}. Cycling to ${formatRangeName(nextRange)}...`);
             continue;
           }
 
           setError({
-            message: 'Could not find similar artists for your listening profile on Last.fm. Please try a different time range!',
+            message: 'Could not find co-listening artists for your listening profile on Spotify. Please try again or try Custom Blend!',
             recoverable: true,
           });
           setStep(-1);
           return;
         }
 
-        addLog(`Step 1 Success: Aggregated ${candidates.length} unique similar artist candidates.`);
+        addLog(`Step 1 Success: Aggregated ${candidates.length} unique co-listening artist candidates.`);
 
-        // STEP 2: Resolve Last.fm similar artists -> Spotify IDs
+        // STEP 2: Resolve candidate artists -> Spotify IDs (direct pass-through when already verified from Spotify)
         setStep(2);
         setProgress(0);
         const resolved = [];
         const maxToResolve = Math.min(candidates.length, 6);
         addLog(`Step 2: Resolving top ${maxToResolve} candidate artists to Spotify catalog IDs...`);
         for (let i = 0; i < maxToResolve; i++) {
-          if (currentRunId !== runIdRef.current || abortRef.current) return;
+          if (shouldAbort()) return;
           const progressPercent = Math.round((i / maxToResolve) * 100);
           setProgress(progressPercent);
-          addLog(`Step 2: Resolving similar artist ${i + 1}/${maxToResolve}: "${candidates[i].name}" (${progressPercent}%)`);
+          const candidate = candidates[i];
+
+          if (candidate.id) {
+            addLog(`Step 2 Direct Match: "${candidate.name}" already verified on Spotify (${progressPercent}%)`);
+            resolved.push({ id: candidate.id, name: candidate.name, _lastfmScore: candidate.score });
+            continue;
+          }
+
+          addLog(`Step 2: Resolving similar artist ${i + 1}/${maxToResolve}: "${candidate.name}" (${progressPercent}%)`);
           try {
-            const results = await searchArtist(candidates[i].name, apiTokenContext);
-            if (currentRunId !== runIdRef.current || abortRef.current) return;
+            const results = await searchArtist(candidate.name, apiTokenContext);
+            if (shouldAbort()) return;
             await delay(600);
 
             if (results && results.length > 0) {
               const best = results
-                .map(a => ({ ...a, _matchScore: artistMatchScore(candidates[i].name, a.name) }))
+                .map(a => ({ ...a, _matchScore: artistMatchScore(candidate.name, a.name) }))
                 .sort((a, b) => b._matchScore - a._matchScore)[0];
 
-              if (best && isAcceptableMatch(candidates[i].name, best)) {
-                addLog(`Step 2 Match: "${candidates[i].name}" -> "${best.name}" (Confidence: ${Math.round(best._matchScore * 100)}%)`);
-                resolved.push({ ...best, _lastfmScore: candidates[i].score });
+              if (best && isAcceptableMatch(candidate.name, best)) {
+                addLog(`Step 2 Match: "${candidate.name}" -> "${best.name}" (Confidence: ${Math.round(best._matchScore * 100)}%)`);
+                resolved.push({ ...best, _lastfmScore: candidate.score });
               } else {
-                addLog(`Step 2 Match Rejected: "${candidates[i].name}". Best match "${best?.name}" has low fuzzy confidence.`);
+                addLog(`Step 2 Match Rejected: "${candidate.name}". Best match "${best?.name}" has low fuzzy confidence.`);
               }
             } else {
-              addLog(`Step 2 Match Failed: No search results returned for artist "${candidates[i].name}".`);
+              addLog(`Step 2 Match Failed: No search results returned for artist "${candidate.name}".`);
             }
           } catch (err) {
-            addLog(`Step 2 Error resolving "${candidates[i].name}": ${err.message || err}`);
+            addLog(`Step 2 Error resolving "${candidate.name}": ${err.message || err}`);
             if (err.message === 'RATE_LIMIT_EXCEEDED') {
               throw err;
             }
@@ -367,41 +425,54 @@ export function usePipeline(tokenRef) {
 
         addLog(`Step 2 Success: Resolved ${resolved.length}/${maxToResolve} artists.`);
 
-        // STEP 3: Fetch candidate tracks via Search (Spotify 2026 Personal Tier compatible)
+        // STEP 3: Fetch candidate tracks via Search + co-listening playlist tracks
         setStep(3);
         setProgress(0);
         const candidateTrackMap = new Map();
-        const maxToFetch = Math.min(resolved.length, 4);
-        addLog(`Step 3: Querying tracks for ${maxToFetch} resolved Spotify artists...`);
+        const maxToFetch = Math.min(resolved.length, 5);
+        addLog(`Step 3: Gathering tracks for ${maxToFetch} resolved Spotify artists...`);
         for (let i = 0; i < maxToFetch; i++) {
-          if (currentRunId !== runIdRef.current || abortRef.current) return;
+          if (shouldAbort()) return;
           const progressPercent = Math.round((i / maxToFetch) * 100);
           setProgress(progressPercent);
-          addLog(`Step 3: Fetching tracks for "${resolved[i].name}" ${i + 1}/${maxToFetch} (${progressPercent}%)`);
-          try {
-            const rawTracks = await getArtistTracksViaSearch(resolved[i].name, apiTokenContext, 10);
-            if (currentRunId !== runIdRef.current || abortRef.current) return;
-            if (rawTracks && rawTracks.length > 0) {
-              const verifiedTracks = rawTracks.filter(t => trackBelongsToArtist(t, resolved[i]));
-              const selectedTracks = verifiedTracks.length > 0 ? verifiedTracks : rawTracks;
-              addLog(`Step 3 Match: Fetched ${selectedTracks.length} tracks for "${resolved[i].name}".`);
-              selectedTracks.slice(0, 10).forEach(t => {
-                if (!t?.id) return;
-                const existing = candidateTrackMap.get(t.id);
-                if (!existing || resolved[i]._lastfmScore > existing._artistSimilarity) {
-                  candidateTrackMap.set(t.id, { ...t, _artistSimilarity: resolved[i]._lastfmScore });
-                }
-              });
-            } else {
-              addLog(`Step 3 Match Failed: No tracks returned for artist "${resolved[i].name}".`);
+          const artist = resolved[i];
+          const directTracks =
+            directTracksByArtistKey.get(artist.id) ??
+            directTracksByArtistKey.get(artist.name.toLowerCase()) ??
+            [];
+
+          let fetchedTracks = [];
+          if (directTracks.length < 5) {
+            addLog(`Step 3: Fetching tracks for "${artist.name}" ${i + 1}/${maxToFetch} (${progressPercent}%)`);
+            try {
+              const rawTracks = await getArtistTracksViaSearch(artist.name, apiTokenContext, 10);
+              if (shouldAbort()) return;
+              if (rawTracks && rawTracks.length > 0) {
+                const verifiedTracks = rawTracks.filter(t => trackBelongsToArtist(t, artist));
+                fetchedTracks = verifiedTracks.length > 0 ? verifiedTracks : rawTracks;
+              }
+            } catch (err) {
+              addLog(`Step 3 Error fetching tracks for "${artist.name}": ${err.message || err}`);
+              if (err.message === 'RATE_LIMIT_EXCEEDED') {
+                throw err;
+              }
             }
-          } catch (err) {
-            addLog(`Step 3 Error fetching tracks for "${resolved[i].name}": ${err.message || err}`);
-            if (err.message === 'RATE_LIMIT_EXCEEDED') {
-              throw err;
-            }
+            await delay(400);
           }
-          await delay(600);
+
+          const combinedTracks = [...directTracks, ...fetchedTracks];
+          if (combinedTracks.length > 0) {
+            addLog(`Step 3 Match: Collected ${Math.min(combinedTracks.length, 10)} tracks for "${artist.name}".`);
+            combinedTracks.slice(0, 10).forEach(t => {
+              if (!t?.id) return;
+              const existing = candidateTrackMap.get(t.id);
+              if (!existing || artist._lastfmScore > existing._artistSimilarity) {
+                candidateTrackMap.set(t.id, { ...t, _artistSimilarity: artist._lastfmScore });
+              }
+            });
+          } else {
+            addLog(`Step 3 Match Failed: No tracks returned for artist "${artist.name}".`);
+          }
         }
 
         const candidateTracks = Array.from(candidateTrackMap.values());

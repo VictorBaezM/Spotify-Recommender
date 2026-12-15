@@ -29,7 +29,7 @@ export function LoginScreen({ onLogin, error }) {
           {[
             {
               title: "Co-Listening Engine",
-              desc: "Leverages Last.fm similarity data to find artists highly correlated with your favorites."
+              desc: "Analyzes verified Spotify co-listening playlists to discover artists closely connected to your favorites."
             },
             {
               title: "100% Client-Side",

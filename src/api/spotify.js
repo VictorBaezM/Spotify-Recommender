@@ -316,6 +316,67 @@ export async function getArtistTracksViaSearch(artistName, tokenRef, limit = 10)
   return items;
 }
 
+/**
+ * Searches public Spotify playlists matching a query string.
+ * Clamps limit to Spotify 2026 Personal Tier maximum (10) and strips null slots.
+ *
+ * @param {string} query - Playlist search query (typically a seed artist name).
+ * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
+ * @param {number} [limit=8] - Maximum number of playlists to return (1–10).
+ * @returns {Promise<Array<object>>} Matching playlist summary objects.
+ */
+export async function searchPlaylists(query, tokenRef, limit = 8) {
+  const safeLimit = Math.min(Math.max(1, limit), 10);
+  const cleanQuery = String(query ?? '').trim();
+  if (!cleanQuery) return [];
+
+  const cacheKey = `search_playlists_${cleanQuery.toLowerCase()}_${safeLimit}`;
+  const cached = localCache.get(cacheKey);
+  if (cached) return cached;
+
+  const data = await spotifyFetch(
+    `/search?q=${encodeURIComponent(cleanQuery)}&type=playlist&limit=${safeLimit}`,
+    tokenRef
+  );
+  const items = (data?.playlists?.items ?? []).filter(p => Boolean(p?.id));
+  if (items.length > 0) {
+    localCache.set(cacheKey, items, 300_000);
+  }
+  return items;
+}
+
+/**
+ * Fetches track items from a Spotify playlist using the 2026 /items endpoint
+ * with automatic fallback to legacy /tracks on 404/405.
+ *
+ * @param {string} playlistId - Spotify playlist ID.
+ * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
+ * @param {number} [limit=40] - Maximum number of playlist items to retrieve (1–50).
+ * @returns {Promise<Array<object>>} Normalized track objects with valid IDs and artists.
+ */
+export async function getPlaylistItems(playlistId, tokenRef, limit = 40) {
+  if (!playlistId) return [];
+  const safeLimit = Math.min(Math.max(1, limit), 50);
+  const cacheKey = `playlist_items_${playlistId}_${safeLimit}`;
+  const cached = localCache.get(cacheKey);
+  if (cached) return cached;
+
+  const encodedId = encodeURIComponent(playlistId);
+  let data = await spotifyFetch(`/playlists/${encodedId}/items?limit=${safeLimit}`, tokenRef);
+  if (!data && (lastSpotifyError?.status === 404 || lastSpotifyError?.status === 405)) {
+    data = await spotifyFetch(`/playlists/${encodedId}/tracks?limit=${safeLimit}`, tokenRef);
+  }
+
+  const tracks = (data?.items ?? [])
+    .map(entry => entry?.item ?? entry?.track ?? null)
+    .filter(track => Boolean(track?.id && Array.isArray(track.artists) && track.artists.length > 0));
+
+  if (tracks.length > 0) {
+    localCache.set(cacheKey, tracks, 300_000);
+  }
+  return tracks;
+}
+
 export function clearCache() {
   localCache._memCache.clear();
   lastSpotifyError = null;

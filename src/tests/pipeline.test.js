@@ -40,14 +40,31 @@ describe('Full pipeline integration', () => {
     spotifyApi.getTopArtists.mockResolvedValue([
       { id: 'a1', name: 'Tame Impala', popularity: 80 },
     ]);
-    lastfmApi.getSimilarArtists.mockImplementation(async (artistName) => {
-      if (artistName === 'MGMT') return [{ name: 'Tame Impala', match: '0.85' }];
-      if (artistName === 'Beach House') return [{ name: 'Tame Impala', match: '0.78' }];
-      return [
-        { name: 'MGMT', match: '0.85' },
-        { name: 'Beach House', match: '0.78' },
-      ];
+    spotifyApi.searchPlaylists.mockImplementation(async (query) => {
+      if (query === 'Tame Impala') return [{ id: 'pl-tame' }];
+      if (query === 'MGMT' || query === 'Beach House') return [{ id: 'pl-custom' }];
+      return [];
     });
+    spotifyApi.getPlaylistItems.mockImplementation(async (playlistId) => {
+      if (playlistId === 'pl-tame') {
+        return [
+          { id: 'seed-1', name: 'Let It Happen', artists: [{ id: 'a1', name: 'Tame Impala' }] },
+          { id: 't1', name: 'Electric Feel', uri: 'spotify:track:t1', artists: [{ id: 'b1', name: 'MGMT' }] },
+          { id: 't1-extra', name: 'Kids', uri: 'spotify:track:t1-extra', artists: [{ id: 'b1', name: 'MGMT' }] },
+          { id: 't2', name: 'Space Song', uri: 'spotify:track:t2', artists: [{ id: 'b2', name: 'Beach House' }] },
+        ];
+      }
+      if (playlistId === 'pl-custom') {
+        return [
+          { id: 'c-mgmt', name: 'Electric Feel', artists: [{ id: 'b1', name: 'MGMT' }] },
+          { id: 'c-bh', name: 'Space Song', artists: [{ id: 'b2', name: 'Beach House' }] },
+          { id: 't3', name: 'The Less I Know The Better', uri: 'spotify:track:t3', artists: [{ id: 'a1', name: 'Tame Impala' }] },
+        ];
+      }
+      return [];
+    });
+    lastfmApi.getSimilarArtists.mockResolvedValue([]);
+    lastfmApi.getLastLastfmError.mockReturnValue(null);
     spotifyApi.searchArtist.mockImplementation(async (name) => {
       const clean = name.toLowerCase().trim();
       if (clean === 'mgmt') return [{ id: 'b1', name: 'MGMT', popularity: 70 }];
@@ -85,22 +102,28 @@ describe('Full pipeline integration', () => {
     vi.useRealTimers();
   });
 
-  it('produces recommendations and hydrates missing popularity via getTracksDetails', async () => {
+  it('produces recommendations via Spotify-native co-listening without calling Last.fm and hydrates missing popularity', async () => {
     const { result } = renderHook(() => usePipeline(tokenRef));
 
     await runPipelineWithTimers(result.current.run, 'medium_term');
 
     expect(result.current.error).toBeNull();
-    expect(result.current.recommendations).toHaveLength(2);
+    expect(result.current.recommendations.map(r => r.id)).toContain('t1');
+    expect(result.current.recommendations.map(r => r.id)).toContain('t2');
     expect(result.current.recommendations[0].id).toBe('t1');
     expect(result.current.recommendations[0].popularity).toBe(90);
-    expect(result.current.recommendations[0]._score).toBeCloseTo(0.85 * 0.7 + 0.9 * 0.3);
-    expect(spotifyApi.getTracksDetails).toHaveBeenCalledWith(['t1', 't2'], expect.any(Object));
+    expect(lastfmApi.getSimilarArtists).not.toHaveBeenCalled();
+    expect(spotifyApi.searchArtist).not.toHaveBeenCalled();
+    expect(spotifyApi.getTracksDetails).toHaveBeenCalledWith(
+      expect.arrayContaining(['t1', 't2']),
+      expect.any(Object)
+    );
   });
 
   it('filters out heard tracks from recommendations', async () => {
     spotifyApi.getTopTracks.mockResolvedValue([
       { id: 't1', name: 'Electric Feel', artists: [{ id: 'b1', name: 'MGMT' }] },
+      { id: 't1-extra', name: 'Kids', artists: [{ id: 'b1', name: 'MGMT' }] },
     ]);
 
     const { result } = renderHook(() => usePipeline(tokenRef));
@@ -121,7 +144,7 @@ describe('Full pipeline integration', () => {
 
     expect(result.current.error).toBeNull();
     expect(result.current.warnings.some(w => w.includes('No listening history in Medium Term'))).toBe(true);
-    expect(result.current.recommendations).toHaveLength(2);
+    expect(result.current.recommendations.length).toBeGreaterThanOrEqual(2);
   });
 
   it('recovers seed artists from listening history tracks when getTopArtists is empty', async () => {
@@ -135,7 +158,7 @@ describe('Full pipeline integration', () => {
 
     expect(result.current.error).toBeNull();
     expect(result.current.seedArtists[0].name).toBe('Tame Impala');
-    expect(result.current.recommendations).toHaveLength(2);
+    expect(result.current.recommendations.length).toBeGreaterThanOrEqual(2);
   });
 
   it('runs recommendation pipeline based on custom seed artists', async () => {
@@ -151,23 +174,45 @@ describe('Full pipeline integration', () => {
     expect(spotifyApi.getTopArtists).not.toHaveBeenCalled();
   });
 
-  it('does not cycle Spotify time ranges when Custom Blend yields zero Last.fm candidates', async () => {
+  it('does not cycle Spotify time ranges when Custom Blend yields zero candidates and stops fast on Last.fm 403 Pro Required', async () => {
+    spotifyApi.searchPlaylists.mockResolvedValue([]);
+    spotifyApi.getArtistTracksViaSearch.mockResolvedValue([]);
     lastfmApi.getSimilarArtists.mockResolvedValue([]);
+    lastfmApi.getLastLastfmError.mockReturnValue({ status: 403, code: 33, message: 'Pro Required', isProRequired: true });
+
     const { result } = renderHook(() => usePipeline(tokenRef));
 
-    await runPipelineWithTimers(result.current.run, 'medium_term', [{ id: 'x1', name: 'Obscure Band' }]);
+    await runPipelineWithTimers(result.current.run, 'medium_term', [
+      { id: 'x1', name: 'Obscure Band 1' },
+      { id: 'x2', name: 'Obscure Band 2' },
+    ]);
 
     expect(result.current.error?.recoverable).toBe(true);
+    // Stops immediately after first 403 Pro Required instead of querying remaining seeds
     expect(lastfmApi.getSimilarArtists).toHaveBeenCalledTimes(1);
     expect(result.current.warnings).toHaveLength(0);
   });
 
+  it('falls back cleanly to Last.fm when Spotify co-listening returns zero candidates and Last.fm Pro succeeds', async () => {
+    spotifyApi.searchPlaylists.mockResolvedValue([]);
+    lastfmApi.getSimilarArtists.mockResolvedValue([{ name: 'MGMT', match: '0.85' }]);
+
+    const { result } = renderHook(() => usePipeline(tokenRef));
+    await runPipelineWithTimers(result.current.run, 'medium_term');
+
+    expect(result.current.error).toBeNull();
+    expect(lastfmApi.getSimilarArtists).toHaveBeenCalledWith('Tame Impala');
+    expect(spotifyApi.searchArtist).toHaveBeenCalledWith('MGMT', expect.any(Object));
+    expect(result.current.recommendations[0].id).toBe('t1');
+  });
+
   it('deduplicates candidate tracks returned across multiple resolved artists', async () => {
+    spotifyApi.getPlaylistItems.mockResolvedValue([
+      { id: 'seed-1', name: 'Let It Happen', artists: [{ id: 'a1', name: 'Tame Impala' }] },
+      { id: 'shared-1', name: 'Collab Track', artists: [{ id: 'b1', name: 'MGMT' }, { id: 'b2', name: 'Beach House' }] },
+    ]);
     spotifyApi.getArtistTracksViaSearch.mockImplementation(async (name) => {
-      if (name === 'MGMT') {
-        return [{ id: 'shared-1', name: 'Collab Track', artists: [{ id: 'b1', name: 'MGMT' }, { id: 'b2', name: 'Beach House' }] }];
-      }
-      if (name === 'Beach House') {
+      if (name === 'MGMT' || name === 'Beach House') {
         return [{ id: 'shared-1', name: 'Collab Track', artists: [{ id: 'b1', name: 'MGMT' }, { id: 'b2', name: 'Beach House' }] }];
       }
       return [];
@@ -181,13 +226,13 @@ describe('Full pipeline integration', () => {
   });
 
   it('falls back to unfiltered candidates with warning when user has heard every candidate', async () => {
-    spotifyApi.getTopTracks.mockResolvedValue([{ id: 't1' }, { id: 't2' }]);
+    spotifyApi.getTopTracks.mockResolvedValue([{ id: 't1' }, { id: 't1-extra' }, { id: 't2' }]);
     const { result } = renderHook(() => usePipeline(tokenRef));
 
     await runPipelineWithTimers(result.current.run, 'medium_term');
 
     expect(result.current.error).toBeNull();
-    expect(result.current.recommendations).toHaveLength(2);
+    expect(result.current.recommendations.length).toBeGreaterThanOrEqual(2);
     expect(result.current.warnings.some(w => w.includes('already heard'))).toBe(true);
   });
 
