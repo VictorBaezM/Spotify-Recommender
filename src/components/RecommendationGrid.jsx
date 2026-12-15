@@ -1,6 +1,50 @@
 import { useState } from 'react';
 import { RecommendationCard } from './RecommendationCard';
 
+const TIME_RANGE_OPTIONS = [
+  { id: 'short_term', label: 'Short Term' },
+  { id: 'medium_term', label: 'Medium Term' },
+  { id: 'long_term', label: 'Long Term' },
+];
+
+function compareTracksByTitle(firstTrack, secondTrack) {
+  return (firstTrack.name ?? '').localeCompare(secondTrack.name ?? '');
+}
+
+function compareTracksByMatchScore(firstTrack, secondTrack) {
+  return (secondTrack._score ?? 0) - (firstTrack._score ?? 0);
+}
+
+function sortRecommendations(recommendations, sortBy) {
+  const sorted = [...recommendations];
+  if (sortBy === 'title') {
+    sorted.sort(compareTracksByTitle);
+  } else {
+    sorted.sort(compareTracksByMatchScore);
+  }
+  return sorted;
+}
+
+function renderSeedBadge(artist) {
+  return (
+    <span
+      key={artist.id || artist.name}
+      className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+    >
+      {artist.name}
+    </span>
+  );
+}
+
+function renderTrackCard(track) {
+  return <RecommendationCard key={track.id} track={track} />;
+}
+
+/**
+ * Renders controls, playlist sync status/embed, warnings, and the responsive recommendation grid.
+ *
+ * @param {object} props
+ */
 export function RecommendationGrid({
   recommendations,
   seedArtists = [],
@@ -15,66 +59,82 @@ export function RecommendationGrid({
   isExporting,
   onExportPlaylist,
 }) {
-  const [sortBy, setSortBy] = useState('match'); // 'match' | 'popularity' | 'title'
+  const [sortBy, setSortBy] = useState('match');
+  const sortedTracks = sortRecommendations(recommendations, sortBy);
 
-  const hasPopularityData = recommendations.some(t => typeof t.popularity === 'number');
-  const effectiveSort = sortBy === 'popularity' && !hasPopularityData ? 'match' : sortBy;
+  function handleSortChange(event) {
+    setSortBy(event.target.value);
+  }
 
-  const sortedTracks = [...recommendations].sort((a, b) => {
-    if (effectiveSort === 'popularity') {
-      return (b.popularity ?? 0) - (a.popularity ?? 0);
+  function renderTimeRangeButton(rangeOption) {
+    const isActive = timeRange === rangeOption.id;
+    const toneClass = isActive
+      ? 'bg-emerald-500 text-neutral-950 shadow font-bold'
+      : 'text-neutral-400 hover:text-white hover:bg-neutral-900';
+
+    function handleRangeClick() {
+      onChangeTimeRange(rangeOption.id);
     }
-    if (effectiveSort === 'title') {
-      return (a.name ?? '').localeCompare(b.name ?? '');
+
+    return (
+      <button
+        key={rangeOption.id}
+        onClick={handleRangeClick}
+        disabled={isPipelineRunning}
+        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all duration-200 cursor-pointer ${toneClass}`}
+        aria-label={`Set scope to ${rangeOption.label}`}
+      >
+        {rangeOption.label}
+      </button>
+    );
+  }
+
+  function renderWarningBanner(warningText, index) {
+    function handleDismissClick() {
+      onDismissWarning(warningText);
     }
-    return (b._score ?? 0) - (a._score ?? 0);
-  });
+
+    return (
+      <div
+        key={index}
+        className="flex items-center justify-between gap-4 p-4 rounded-xl border border-yellow-500/20 bg-gradient-to-r from-yellow-950/20 to-neutral-900/40 backdrop-blur-md text-yellow-200/90 text-sm shadow-md animate-fadeIn"
+      >
+        <div className="flex items-center gap-2.5">
+          <span className="flex items-center justify-center w-5 h-5 rounded-full bg-yellow-500/10 border border-yellow-500/20 font-bold text-xs">i</span>
+          <p className="flex-1 leading-relaxed text-xs md:text-sm">{warningText}</p>
+        </div>
+        <button
+          onClick={handleDismissClick}
+          className="text-neutral-500 hover:text-white transition-colors duration-200 font-semibold cursor-pointer shrink-0"
+          aria-label="Dismiss warning"
+        >
+          ✕
+        </button>
+      </div>
+    );
+  }
+
+  const syncButtonTone = isExporting
+    ? 'bg-emerald-600/40 border border-emerald-500/30 text-emerald-300 animate-pulse cursor-wait'
+    : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.03] active:scale-[0.97]';
 
   return (
     <div className="w-full space-y-6">
-      {/* Controls Header */}
       <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-xl bg-neutral-900/40 border border-neutral-800/80 backdrop-blur-md">
-        {/* Time Range Selector (Auto Mode) or Active Seed Summary (Custom Mode) */}
         {mode === 'auto' ? (
           <div className="flex items-center gap-2">
             <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Profile Scope:</span>
             <div className="inline-flex rounded-lg p-0.5 bg-neutral-950 border border-neutral-800" role="group">
-              {[
-                { id: 'short_term', label: 'Short Term' },
-                { id: 'medium_term', label: 'Medium Term' },
-                { id: 'long_term', label: 'Long Term' },
-              ].map(range => (
-                <button
-                  key={range.id}
-                  onClick={() => onChangeTimeRange(range.id)}
-                  disabled={isPipelineRunning}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all duration-200 cursor-pointer ${
-                    timeRange === range.id
-                      ? 'bg-emerald-500 text-neutral-950 shadow font-bold'
-                      : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
-                  }`}
-                  aria-label={`Set scope to ${range.label}`}
-                >
-                  {range.label}
-                </button>
-              ))}
+              {TIME_RANGE_OPTIONS.map(renderTimeRangeButton)}
             </div>
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Custom Seeds:</span>
-            {seedArtists.map(artist => (
-              <span
-                key={artist.id || artist.name}
-                className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
-              >
-                {artist.name}
-              </span>
-            ))}
+            {seedArtists.map(renderSeedBadge)}
           </div>
         )}
 
-        {/* Export and Sorting Controls */}
         <div className="flex flex-wrap items-center gap-4 justify-center md:justify-end">
           {exportedPlaylistId ? (
             <div className="flex items-center gap-2">
@@ -97,11 +157,7 @@ export function RecommendationGrid({
             <button
               onClick={onExportPlaylist}
               disabled={isExporting || isPipelineRunning}
-              className={`px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider transition-all duration-250 flex items-center gap-1.5 shadow cursor-pointer ${
-                isExporting
-                  ? 'bg-emerald-600/40 border border-emerald-500/30 text-emerald-300 animate-pulse cursor-wait'
-                  : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.03] active:scale-[0.97]'
-              }`}
+              className={`px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider transition-all duration-250 flex items-center gap-1.5 shadow cursor-pointer ${syncButtonTone}`}
             >
               {isExporting ? (
                 <>
@@ -121,16 +177,16 @@ export function RecommendationGrid({
               )}
             </button>
           )}
+
           <div className="flex items-center gap-2">
             <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Sort:</span>
             <select
-              value={effectiveSort}
-              onChange={(e) => setSortBy(e.target.value)}
+              value={sortBy}
+              onChange={handleSortChange}
               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-neutral-950 text-neutral-200 border border-neutral-800 focus:outline-none focus:border-emerald-500 cursor-pointer"
               aria-label="Sort recommendations by"
             >
               <option value="match">Match Score</option>
-              {hasPopularityData && <option value="popularity">Popularity</option>}
               <option value="title">Title (A–Z)</option>
             </select>
           </div>
@@ -148,31 +204,12 @@ export function RecommendationGrid({
         </div>
       </div>
 
-      {/* Warnings Banner Area (Non-blocking and dismissible) */}
       {warnings && warnings.length > 0 && (
         <div className="space-y-2">
-          {warnings.map((warn, index) => (
-            <div
-              key={index}
-              className="flex items-center justify-between gap-4 p-4 rounded-xl border border-yellow-500/20 bg-gradient-to-r from-yellow-950/20 to-neutral-900/40 backdrop-blur-md text-yellow-200/90 text-sm shadow-md animate-fadeIn"
-            >
-              <div className="flex items-center gap-2.5">
-                <span className="flex items-center justify-center w-5 h-5 rounded-full bg-yellow-500/10 border border-yellow-500/20 font-bold text-xs">i</span>
-                <p className="flex-1 leading-relaxed text-xs md:text-sm">{warn}</p>
-              </div>
-              <button
-                onClick={() => onDismissWarning(warn)}
-                className="text-neutral-500 hover:text-white transition-colors duration-200 font-semibold cursor-pointer shrink-0"
-                aria-label="Dismiss warning"
-              >
-                ✕
-              </button>
-            </div>
-          ))}
+          {warnings.map(renderWarningBanner)}
         </div>
       )}
 
-      {/* Single Playlist Embed Player (Visible when exported) */}
       {exportedPlaylistId && (
         <div className="w-full rounded-2xl overflow-hidden bg-neutral-950 border border-neutral-800 shadow-xl p-0.5 animate-fadeIn">
           <iframe
@@ -188,14 +225,8 @@ export function RecommendationGrid({
         </div>
       )}
 
-      {/* Recommendations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {sortedTracks.map(track => (
-          <RecommendationCard
-            key={track.id}
-            track={track}
-          />
-        ))}
+        {sortedTracks.map(renderTrackCard)}
       </div>
     </div>
   );

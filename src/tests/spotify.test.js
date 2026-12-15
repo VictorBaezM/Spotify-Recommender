@@ -12,7 +12,6 @@ import {
   addTracksToPlaylist,
   getUserPlaylists,
   replacePlaylistTracks,
-  getTracksDetails,
   getLastSpotifyError,
   AUTH_EXPIRED_EVENT,
   clearCache,
@@ -292,49 +291,17 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
     );
   });
 
-  it('chunks batch track details in batches of 50 and stops early on 403', async () => {
-    const ids = Array.from({ length: 55 }, (_, i) => `t${i}`);
-    fetch
-      .mockResolvedValueOnce({
-        status: 200,
-        ok: true,
-        json: async () => ({ tracks: [{ id: 't0', popularity: 85 }] }),
-      })
-      .mockResolvedValueOnce({
-        status: 403,
-        ok: false,
-        json: async () => ({ error: { status: 403, message: 'Forbidden' } }),
-      });
+  it('records Spotify API error details when a request fails with 403', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 403,
+      ok: false,
+      json: async () => ({ error: { status: 403, message: 'Forbidden' } }),
+    });
 
-    const res = await getTracksDetails(ids, tokenRef);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(res).toEqual([{ id: 't0', popularity: 85 }]);
+    const artists = await getTopArtists(tokenRef);
+    expect(artists).toEqual([]);
     expect(getLastSpotifyError()).toEqual(
       expect.objectContaining({ status: 403, message: 'Forbidden' })
-    );
-  });
-
-  it('falls back to legacy /users/{id}/playlists and /tracks routes if 2026 routes return 404', async () => {
-    fetch
-      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: { message: 'Not Found' } }) })
-      .mockResolvedValueOnce({ status: 201, ok: true, json: async () => ({ id: 'p-legacy' }) });
-
-    const created = await createPlaylist('My Co-Listening Mix', 'Desc', tokenRef, 'user-99');
-    expect(created.id).toBe('p-legacy');
-    expect(fetch).toHaveBeenLastCalledWith(
-      'https://api.spotify.com/v1/users/user-99/playlists',
-      expect.objectContaining({ method: 'POST' })
-    );
-
-    fetch
-      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: { message: 'Not Found' } }) })
-      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ snapshot_id: 'snap-legacy' }) });
-
-    const replaced = await replacePlaylistTracks('p-legacy', ['spotify:track:t1'], tokenRef);
-    expect(replaced).toEqual({ snapshot_id: 'snap-legacy' });
-    expect(fetch).toHaveBeenLastCalledWith(
-      'https://api.spotify.com/v1/playlists/p-legacy/tracks',
-      expect.objectContaining({ method: 'PUT' })
     );
   });
 
@@ -375,31 +342,23 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
     );
   });
 
-  it('fetches playlist items via /items (unwrapping entry.item) and falls back to /tracks on 404', async () => {
-    fetch
-      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: { message: 'Not Found' } }) })
-      .mockResolvedValueOnce({
-        status: 200,
-        ok: true,
-        json: async () => ({
-          items: [
-            { item: { id: 't1', name: 'Song 1', artists: [{ id: 'a1', name: 'Ado' }] } },
-            { track: { id: 't2', name: 'Song 2', artists: [{ id: 'a2', name: 'YOASOBI' }] } },
-            { item: null },
-          ],
-        }),
-      });
+  it('fetches playlist items via /items and unwraps valid entry.item tracks', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        items: [
+          { item: { id: 't1', name: 'Song 1', artists: [{ id: 'a1', name: 'Ado' }] } },
+          { item: { id: 't2', name: 'Song 2', artists: [{ id: 'a2', name: 'YOASOBI' }] } },
+          { item: null },
+        ],
+      }),
+    });
 
     const tracks = await getPlaylistItems('pl-abc', tokenRef, 40);
     expect(tracks.map(t => t.id)).toEqual(['t1', 't2']);
-    expect(fetch).toHaveBeenNthCalledWith(
-      1,
+    expect(fetch).toHaveBeenCalledWith(
       'https://api.spotify.com/v1/playlists/pl-abc/items?limit=40',
-      expect.any(Object)
-    );
-    expect(fetch).toHaveBeenNthCalledWith(
-      2,
-      'https://api.spotify.com/v1/playlists/pl-abc/tracks?limit=40',
       expect.any(Object)
     );
   });

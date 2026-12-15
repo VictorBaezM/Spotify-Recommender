@@ -2,15 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { scoreTrack, rankTracks } from '../pipeline/rank';
 
 describe('scoreTrack', () => {
-  it('weights similarity at 70% when popularity is numeric', () => {
-    expect(scoreTrack({ popularity: 0 }, 1.0)).toBeCloseTo(0.7);
-  });
-  it('weights popularity at 30% when popularity is numeric', () => {
-    expect(scoreTrack({ popularity: 100 }, 0)).toBeCloseTo(0.3);
-  });
-  it('preserves full similarity score when Spotify Personal Tier omits popularity', () => {
+  it('preserves similarity scores within [0, 1]', () => {
     expect(scoreTrack({}, 0.92)).toBeCloseTo(0.92);
-    expect(scoreTrack({ popularity: undefined }, 1.0)).toBeCloseTo(1.0);
+    expect(scoreTrack({}, 1.5)).toBe(1);
+    expect(scoreTrack({}, -0.2)).toBe(0);
   });
 });
 

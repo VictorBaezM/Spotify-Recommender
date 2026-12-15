@@ -1,56 +1,56 @@
 import { useState, useEffect } from 'react';
+import { RATE_LIMIT_EXPIRY_KEY, RATE_LIMIT_EVENT } from '../api/spotify';
 
+function readRemainingCooldownSeconds() {
+  try {
+    const expiryValue = sessionStorage.getItem(RATE_LIMIT_EXPIRY_KEY);
+    if (!expiryValue) {
+      return 0;
+    }
+    const expiryTimestamp = parseInt(expiryValue, 10);
+    if (Number.isNaN(expiryTimestamp)) {
+      return 0;
+    }
+    return Math.max(0, Math.ceil((expiryTimestamp - Date.now()) / 1000));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Tracks the remaining Spotify HTTP 429 rate-limit cooldown in whole seconds.
+ *
+ * @returns {number} Remaining cooldown seconds (`0` when inactive).
+ */
 export function useRateLimitCooldown() {
   const [cooldown, setCooldown] = useState(0);
 
-  useEffect(() => {
-    const checkCooldown = () => {
-      try {
-        const expiryStr = sessionStorage.getItem('spotify_rate_limit_expiry');
-        if (expiryStr) {
-          const expiry = parseInt(expiryStr, 10);
-          const remaining = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
-          setCooldown(remaining);
-        } else {
-          setCooldown(0);
+  useEffect(function subscribeToCooldown() {
+    function syncCooldown() {
+      setCooldown(readRemainingCooldownSeconds());
+    }
+
+    function tickCooldown() {
+      const remaining = readRemainingCooldownSeconds();
+      setCooldown(function updateRemaining(previous) {
+        if (remaining === 0 && previous > 0) {
+          try {
+            sessionStorage.removeItem(RATE_LIMIT_EXPIRY_KEY);
+          } catch {
+            // Ignore storage unavailability
+          }
         }
-      } catch {
-        setCooldown(0);
-      }
-    };
+        return remaining;
+      });
+    }
 
-    checkCooldown();
+    syncCooldown();
+    const intervalId = setInterval(tickCooldown, 1000);
+    window.addEventListener(RATE_LIMIT_EVENT, syncCooldown);
 
-    // Check every second to tick down the active cooldown
-    const timer = setInterval(() => {
-      try {
-        const expiryStr = sessionStorage.getItem('spotify_rate_limit_expiry');
-        if (expiryStr) {
-          const expiry = parseInt(expiryStr, 10);
-          const remaining = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
-          setCooldown(prev => {
-            if (remaining === 0 && prev > 0) {
-              sessionStorage.removeItem('spotify_rate_limit_expiry');
-            }
-            return remaining;
-          });
-        } else {
-          setCooldown(0);
-        }
-      } catch {
-        clearInterval(timer);
-      }
-    }, 1000);
-
-    const handleUpdate = () => {
-      checkCooldown();
-    };
-
-    window.addEventListener('spotify_rate_limit_updated', handleUpdate);
-
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('spotify_rate_limit_updated', handleUpdate);
+    return function cleanupCooldownSubscription() {
+      clearInterval(intervalId);
+      window.removeEventListener(RATE_LIMIT_EVENT, syncCooldown);
     };
   }, []);
 

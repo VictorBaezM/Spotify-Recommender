@@ -1,5 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
-import { getStoredToken, exchangeCodeForToken, clearToken, redirectToSpotifyLogin, getSpotifyLoginUrl } from '../auth/spotifyAuth';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  getStoredToken,
+  exchangeCodeForToken,
+  clearToken,
+  redirectToSpotifyLogin,
+} from '../auth/spotifyAuth';
 import { clearCache, AUTH_EXPIRED_EVENT } from '../api/spotify';
 
 function stripOAuthParamsFromUrl() {
@@ -10,18 +15,22 @@ function stripOAuthParamsFromUrl() {
   window.history.replaceState({}, document.title, url.pathname + url.search);
 }
 
+/**
+ * Manages Spotify OAuth PKCE session initialization, callback exchange,
+ * automatic expiration recovery, login redirect, and logout.
+ *
+ * @returns {{ token: object|null, tokenRef: object, loading: boolean, error: string|null, login: Function, logout: Function }}
+ */
 export function useSpotifyToken() {
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [loginUrl, setLoginUrl] = useState('');
   const tokenRef = useRef(null);
 
-  // Initialize stored token or complete OAuth PKCE callback before ever precomputing a new login URL
-  useEffect(() => {
+  useEffect(function initializeSpotifySession() {
     let active = true;
 
-    async function initToken() {
+    async function loadOrExchangeToken() {
       const params = new URLSearchParams(window.location.search);
       const oauthError = params.get('error');
       const code = params.get('code');
@@ -30,7 +39,9 @@ export function useSpotifyToken() {
       try {
         const stored = getStoredToken();
         if (stored) {
-          if (!active) return;
+          if (!active) {
+            return;
+          }
           setToken(stored);
           tokenRef.current = stored;
           return;
@@ -38,19 +49,23 @@ export function useSpotifyToken() {
 
         if (oauthError) {
           stripOAuthParamsFromUrl();
-          if (!active) return;
-          setError(
-            oauthError === 'access_denied'
-              ? 'Spotify authorization was cancelled. Connect again when ready.'
-              : `Spotify authentication error: ${oauthError}`
-          );
+          if (!active) {
+            return;
+          }
+          if (oauthError === 'access_denied') {
+            setError('Spotify authorization was cancelled. Connect again when ready.');
+          } else {
+            setError(`Spotify authentication error: ${oauthError}`);
+          }
           return;
         }
 
         if (code) {
           const exchanged = await exchangeCodeForToken(code, state);
           stripOAuthParamsFromUrl();
-          if (!active) return;
+          if (!active) {
+            return;
+          }
           setToken(exchanged);
           tokenRef.current = exchanged;
         }
@@ -69,58 +84,44 @@ export function useSpotifyToken() {
       }
     }
 
-    initToken();
-    return () => {
+    loadOrExchangeToken();
+    return function cleanupSessionInit() {
       active = false;
     };
   }, []);
 
-  // Automatically recover when Spotify rejects or revokes a stored token
-  useEffect(() => {
-    const handleAuthExpired = () => {
+  useEffect(function listenForAuthExpiration() {
+    function handleAuthExpired() {
       clearCache();
       setToken(null);
       tokenRef.current = null;
       setError('Your Spotify session expired. Please reconnect with Spotify to continue.');
-    };
+    }
 
     window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
-    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return function removeAuthExpiredListener() {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    };
   }, []);
 
-  // Precompute PKCE login URL only after init finishes and no token exists (prevents verifier overwrite race)
-  useEffect(() => {
-    if (loading || token) return;
-    let active = true;
+  const login = useCallback(function triggerSpotifyLogin() {
+    redirectToSpotifyLogin();
+  }, []);
 
-    getSpotifyLoginUrl()
-      .then((url) => {
-        if (active) setLoginUrl(url);
-      })
-      .catch((err) => {
-        console.error('Failed to precompute Spotify login URL:', err);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [loading, token]);
-
-  const login = () => {
-    if (loginUrl) {
-      window.location.href = loginUrl;
-    } else {
-      redirectToSpotifyLogin();
-    }
-  };
-
-  const logout = () => {
+  const logout = useCallback(function triggerSpotifyLogout() {
     clearCache();
     clearToken();
     setToken(null);
     tokenRef.current = null;
     window.location.href = import.meta.env.BASE_URL || '/';
-  };
+  }, []);
 
-  return { token, tokenRef, loading, error, login, logout };
+  return {
+    token: token,
+    tokenRef: tokenRef,
+    loading: loading,
+    error: error,
+    login: login,
+    logout: logout,
+  };
 }

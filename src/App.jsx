@@ -1,213 +1,162 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { useSpotifyToken } from './hooks/useSpotifyToken';
 import { usePipeline } from './hooks/usePipeline';
+import { useRateLimitCooldown } from './hooks/useRateLimitCooldown';
+import { usePlaylistSync } from './hooks/usePlaylistSync';
+import { useInstantFavorites } from './hooks/useInstantFavorites';
 import { LoginScreen } from './components/LoginScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { RecommendationGrid } from './components/RecommendationGrid';
 import { ErrorBanner } from './components/ErrorBanner';
 import { InstantFavorites } from './components/InstantFavorites';
 import { CustomArtistSelector } from './components/CustomArtistSelector';
-import {
-  getTopTracks,
-  getRecentlyPlayed,
-  getCurrentUserId,
-  createPlaylist,
-  updatePlaylistDetails,
-  addTracksToPlaylist,
-  getUserPlaylists,
-  replacePlaylistTracks,
-  getLastSpotifyError,
-} from './api/spotify';
-import { useRateLimitCooldown } from './hooks/useRateLimitCooldown';
 
+function formatCooldownText(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = String(seconds % 60).padStart(2, '0');
+  return `Cooldown: ${minutes}:${remainder}`;
+}
+
+function getCustomActionLabel(cooldown, selectedCount, recommendationCount) {
+  if (cooldown > 0) {
+    return formatCooldownText(cooldown);
+  }
+  if (selectedCount === 0) {
+    return 'Select Seeds to Begin';
+  }
+  if (recommendationCount > 0) {
+    return 'Update Custom Blend';
+  }
+  return 'Start Recommendation Analysis';
+}
+
+function getCustomActionButtonClasses(cooldown, selectedCount) {
+  const baseClasses = 'px-8 py-3.5 rounded-full font-bold text-xs uppercase tracking-widest transition-all duration-300 transform hover:scale-[1.03] active:scale-[0.97] flex items-center justify-center gap-2';
+  if (cooldown > 0) {
+    return `${baseClasses} bg-neutral-800 border border-neutral-700 text-neutral-500 cursor-not-allowed select-none`;
+  }
+  if (selectedCount === 0) {
+    return `${baseClasses} bg-neutral-900 border border-neutral-850 text-neutral-500 cursor-not-allowed select-none`;
+  }
+  return `${baseClasses} bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:shadow-lg hover:shadow-emerald-500/10 cursor-pointer`;
+}
+
+function getVisibleWarnings(warnings, syncError, dismissedWarnings) {
+  const combined = syncError ? [...warnings, syncError] : warnings;
+  const visible = [];
+  for (const warningText of combined) {
+    if (!dismissedWarnings.includes(warningText)) {
+      visible.push(warningText);
+    }
+  }
+  return visible;
+}
+
+/**
+ * Root application component coordinating Spotify authentication, Auto Profile vs. Custom Blend
+ * recommendation modes, playlist synchronization, and the Instant Favorites sidebar.
+ */
 function App() {
   const { token, tokenRef, loading: tokenLoading, error: tokenError, login, logout } = useSpotifyToken();
-  const { run, abort, step, progress, recommendations, seedArtists, error: pipelineError, warnings, logs, PIPELINE_STEPS } = usePipeline(tokenRef);
+  const {
+    run,
+    abort,
+    step,
+    progress,
+    recommendations,
+    seedArtists,
+    error: pipelineError,
+    warnings,
+    logs,
+    PIPELINE_STEPS,
+  } = usePipeline(tokenRef);
   const cooldown = useRateLimitCooldown();
+  const { exportedPlaylistId, isExporting, syncError, syncNow } = usePlaylistSync(
+    token,
+    tokenRef,
+    recommendations,
+    seedArtists
+  );
+  const { tracks: instantTracks, loading: instantLoading } = useInstantFavorites(token, tokenRef);
+
   const [timeRange, setTimeRange] = useState('medium_term');
-  const [mode, setMode] = useState('auto'); // 'auto' or 'custom'
+  const [mode, setMode] = useState('auto');
   const [customArtists, setCustomArtists] = useState([]);
   const [dismissedWarnings, setDismissedWarnings] = useState([]);
-  const [instantState, setInstantState] = useState({ tokenKey: null, tracks: [] });
-  const [syncState, setSyncState] = useState({
-    batch: null,
-    status: 'idle', // 'idle' | 'syncing' | 'synced' | 'error'
-    playlistId: null,
-    error: null,
-  });
 
-  // Track latest seedArtists for playlist descriptions without re-triggering sync effect
-  const seedArtistsRef = useRef(seedArtists);
-  useEffect(() => {
-    seedArtistsRef.current = seedArtists;
-  }, [seedArtists]);
-
-  const handleAddCustomArtist = (artist) => {
-    setCustomArtists(prev => {
-      if (prev.some(a => a.id === artist.id) || prev.length >= 5) return prev;
-      return [...prev, artist];
-    });
-  };
-
-  const handleRemoveCustomArtist = (id) => {
-    setCustomArtists(prev => prev.filter(a => a.id !== id));
-  };
-
-  const syncPlaylist = useCallback(async (targetBatch) => {
-    if (!token || !targetBatch || targetBatch.length === 0) return;
-
-    setSyncState({ batch: targetBatch, status: 'syncing', playlistId: null, error: null });
-
-    try {
-      const userId = await getCurrentUserId(tokenRef);
-      if (!userId) {
-        throw new Error('Could not fetch Spotify user ID.');
-      }
-
-      const playlists = await getUserPlaylists(tokenRef);
-      let playlist = playlists.find(p => p.name === 'My Co-Listening Mix' && p.owner?.id === userId);
-
-      const trackUris = [...new Set(targetBatch.map(t => t.uri).filter(Boolean))];
-      if (trackUris.length === 0) {
-        throw new Error('No valid Spotify track URIs available to sync.');
-      }
-
-      const artistNamesStr = seedArtistsRef.current.map(a => a.name).join(', ');
-      const playlistDesc = artistNamesStr
-        ? `A personalized co-listening recommendations mix blending ${artistNamesStr}. Generated by Spotify Recommender.`
-        : `Your custom co-listening recommendations mix, updated on ${new Date().toLocaleDateString()}.`;
-
-      if (playlist) {
-        const res = await replacePlaylistTracks(playlist.id, trackUris, tokenRef);
-        if (!res) {
-          const apiErr = getLastSpotifyError();
-          const detail = apiErr ? ` (HTTP ${apiErr.status}: ${apiErr.message})` : '';
-          throw new Error(`Failed to replace items in existing Spotify playlist${detail}.`);
-        }
-        // Best-effort dynamic description update for existing playlist
-        await updatePlaylistDetails(playlist.id, { description: playlistDesc }, tokenRef).catch(() => null);
-      } else {
-        const newPlaylist = await createPlaylist('My Co-Listening Mix', playlistDesc, tokenRef, userId);
-        if (!newPlaylist?.id) {
-          const apiErr = getLastSpotifyError();
-          const detail = apiErr ? ` (HTTP ${apiErr.status}: ${apiErr.message})` : '';
-          throw new Error(`Failed to create Spotify playlist${detail}.`);
-        }
-        const res = await addTracksToPlaylist(newPlaylist.id, trackUris, tokenRef);
-        if (!res) {
-          const apiErr = getLastSpotifyError();
-          const detail = apiErr ? ` (HTTP ${apiErr.status}: ${apiErr.message})` : '';
-          throw new Error(`Failed to add items to the newly created Spotify playlist${detail}.`);
-        }
-        playlist = newPlaylist;
-      }
-
-      setSyncState({ batch: targetBatch, status: 'synced', playlistId: playlist.id, error: null });
-    } catch (err) {
-      console.error('Failed to sync playlist:', err);
-      setSyncState({
-        batch: targetBatch,
-        status: 'error',
-        playlistId: null,
-        error: `Playlist auto-sync failed: ${err.message || 'Unable to sync with Spotify.'}`,
-      });
-    }
-  }, [token, tokenRef]);
-
-  // Auto-sync to "My Co-Listening Mix" whenever a new recommendations batch is generated
-  useEffect(() => {
-    if (!token || !recommendations || recommendations.length === 0) return;
-
-    let cancelled = false;
-    const batch = recommendations;
-
-    Promise.resolve().then(() => {
-      if (!cancelled) {
-        syncPlaylist(batch);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [recommendations, token, syncPlaylist]);
-
-  // Auto-run pipeline when token is obtained or when timeRange changes (Auto Mode only)
-  useEffect(() => {
+  useEffect(function runAutoPipeline() {
     if (token && mode === 'auto') {
       run(timeRange);
     }
-    return () => {
+    return function cancelActivePipeline() {
       abort();
     };
   }, [token, timeRange, mode, run, abort]);
 
-  // Load instant heavy rotation favorites (staggered by 1000ms to prevent startup API spikes)
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-    const currentTokenKey = token.access_token;
+  function handleAddCustomArtist(artist) {
+    setCustomArtists(function addIfNew(previous) {
+      if (previous.length >= 5) {
+        return previous;
+      }
+      for (const existing of previous) {
+        if (existing.id === artist.id) {
+          return previous;
+        }
+      }
+      return [...previous, artist];
+    });
+  }
 
-    const timer = setTimeout(() => {
-      Promise.allSettled([
-        getTopTracks(tokenRef, 15),
-        getRecentlyPlayed(tokenRef, 15),
-      ]).then(([topRes, recentRes]) => {
-        if (cancelled) return;
-        const tops = topRes.status === 'fulfilled' ? topRes.value : [];
-        const recents = recentRes.status === 'fulfilled' ? recentRes.value : [];
+  function handleRemoveCustomArtist(artistId) {
+    setCustomArtists(function filterRemoved(previous) {
+      const remaining = [];
+      for (const artist of previous) {
+        if (artist.id !== artistId) {
+          remaining.push(artist);
+        }
+      }
+      return remaining;
+    });
+  }
 
-        const merged = new Map();
-        tops.forEach(t => t?.id && merged.set(t.id, t));
-        recents.forEach(t => t?.id && !merged.has(t.id) && merged.set(t.id, t));
+  function handleDismissWarning(warningToDismiss) {
+    setDismissedWarnings(function appendDismissed(previous) {
+      if (previous.includes(warningToDismiss)) {
+        return previous;
+      }
+      return [...previous, warningToDismiss];
+    });
+  }
 
-        setInstantState({ tokenKey: currentTokenKey, tracks: [...merged.values()].slice(0, 10) });
-      });
-    }, 1000);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [token, tokenRef]);
-
-  const handleDismissWarning = (warnToDismiss) => {
-    setDismissedWarnings(prev => (prev.includes(warnToDismiss) ? prev : [...prev, warnToDismiss]));
-  };
-
-  const handleExportPlaylist = () => {
-    syncPlaylist(recommendations);
-  };
-
-  const handleRetry = () => {
+  function handleRetry() {
     setDismissedWarnings([]);
-    run(timeRange, mode === 'custom' ? customArtists : null);
-  };
+    const seeds = mode === 'custom' ? customArtists : null;
+    run(timeRange, seeds);
+  }
 
-  const handleChangeTimeRange = (newRange) => {
+  function handleChangeTimeRange(nextRange) {
     setDismissedWarnings([]);
-    setTimeRange(newRange);
-  };
+    setTimeRange(nextRange);
+  }
 
-  const handleSwitchMode = (nextMode) => {
-    if (nextMode === mode) return;
+  function handleSwitchMode(nextMode) {
+    if (nextMode === mode) {
+      return;
+    }
     setDismissedWarnings([]);
     if (nextMode === 'custom') {
       abort();
     }
     setMode(nextMode);
-  };
+  }
 
-  const handleOpenTimeRangeSelect = () => {
-    setTimeRange(prev => {
-      const nextMap = {
-        medium_term: 'long_term',
-        long_term: 'short_term',
-        short_term: 'medium_term',
-      };
-      return nextMap[prev] ?? 'medium_term';
-    });
-  };
+  function handleSelectAutoMode() {
+    handleSwitchMode('auto');
+  }
+
+  function handleSelectCustomMode() {
+    handleSwitchMode('custom');
+  }
 
   if (tokenLoading) {
     return (
@@ -231,20 +180,16 @@ function App() {
   }
 
   const isPipelineRunning = step >= 0;
-  const isCurrentBatch = syncState.batch === recommendations;
-  const exportedPlaylistId = isCurrentBatch ? syncState.playlistId : null;
-  const isExporting = isCurrentBatch && syncState.status === 'syncing';
-  const syncError = isCurrentBatch ? syncState.error : null;
-
-  const allWarnings = syncError ? [...warnings, syncError] : warnings;
-  const visibleWarnings = allWarnings.filter(w => !dismissedWarnings.includes(w));
-
-  const instantLoading = instantState.tokenKey !== token.access_token;
-  const instantTracks = instantState.tokenKey === token.access_token ? instantState.tracks : [];
+  const visibleWarnings = getVisibleWarnings(warnings, syncError, dismissedWarnings);
+  const autoButtonClass = mode === 'auto'
+    ? 'bg-emerald-500 text-neutral-950 shadow'
+    : 'text-neutral-400 hover:text-white';
+  const customButtonClass = mode === 'custom'
+    ? 'bg-emerald-500 text-neutral-950 shadow'
+    : 'text-neutral-400 hover:text-white';
 
   return (
     <div className="min-h-screen bg-[#121212] text-gray-200 flex flex-col">
-      {/* Header Bar */}
       <header className="sticky top-0 z-50 bg-[#121212]/80 backdrop-blur-md border-b border-neutral-900 py-4 px-6 md:px-12 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="text-xl font-bold text-white tracking-tight flex items-center gap-1.5">
@@ -262,24 +207,18 @@ function App() {
         </div>
       </header>
 
-      {/* Main Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 md:px-8 py-8 flex flex-col justify-start">
-        {/* Error Banner */}
         {pipelineError && (
           <ErrorBanner
             error={pipelineError}
             onRetry={handleRetry}
-            onChangeTimeRange={handleOpenTimeRangeSelect}
             onLogout={logout}
             cooldown={cooldown}
           />
         )}
 
-        {/* Dashboard Responsive Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start w-full">
-          {/* Main Content (Left: 8 columns) */}
           <div className="lg:col-span-8 space-y-6 w-full">
-            {/* Persistent Mode Switcher (Always accessible even after Auto Mode loads) */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-neutral-900/50 border border-neutral-800/80 backdrop-blur-md">
               <div className="text-left">
                 <h2 className="text-sm font-bold text-white tracking-tight">Discovery Mode</h2>
@@ -289,29 +228,20 @@ function App() {
               </div>
               <div className="inline-flex rounded-xl p-1 bg-neutral-950 border border-neutral-850 shrink-0" role="group" aria-label="Discovery Mode">
                 <button
-                  onClick={() => handleSwitchMode('auto')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    mode === 'auto'
-                      ? 'bg-emerald-500 text-neutral-950 shadow'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
+                  onClick={handleSelectAutoMode}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${autoButtonClass}`}
                 >
                   Auto Profile
                 </button>
                 <button
-                  onClick={() => handleSwitchMode('custom')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    mode === 'custom'
-                      ? 'bg-emerald-500 text-neutral-950 shadow'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
+                  onClick={handleSelectCustomMode}
+                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${customButtonClass}`}
                 >
                   Custom Blend
                 </button>
               </div>
             </div>
 
-            {/* Custom Blend Seed Selector (Accessible whenever in Custom Mode & not currently analyzing) */}
             {mode === 'custom' && !isPipelineRunning && (
               <div className="w-full bg-neutral-900/40 border border-neutral-800/80 backdrop-blur-xl rounded-3xl p-6 shadow-2xl space-y-6 transition-all duration-300 hover:border-neutral-700/80 text-left">
                 <CustomArtistSelector
@@ -320,32 +250,19 @@ function App() {
                   onAddArtist={handleAddCustomArtist}
                   onRemoveArtist={handleRemoveCustomArtist}
                 />
-
                 <div className="flex justify-center pt-4 border-t border-neutral-900/60">
                   <button
                     onClick={handleRetry}
                     disabled={cooldown > 0 || customArtists.length === 0}
-                    className={`px-8 py-3.5 rounded-full font-bold text-xs uppercase tracking-widest transition-all duration-300 transform hover:scale-[1.03] active:scale-[0.97] flex items-center justify-center gap-2 ${
-                      cooldown > 0
-                        ? 'bg-neutral-800 border border-neutral-700 text-neutral-500 cursor-not-allowed select-none'
-                        : customArtists.length === 0
-                        ? 'bg-neutral-900 border border-neutral-850 text-neutral-500 cursor-not-allowed select-none'
-                        : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:shadow-lg hover:shadow-emerald-500/10 cursor-pointer'
-                    }`}
+                    className={getCustomActionButtonClasses(cooldown, customArtists.length)}
                   >
-                    {cooldown > 0
-                      ? `Cooldown: ${Math.floor(cooldown / 60)}:${(cooldown % 60).toString().padStart(2, '0')}`
-                      : customArtists.length === 0
-                      ? 'Select Seeds to Begin'
-                      : recommendations.length > 0
-                      ? 'Update Custom Blend'
-                      : 'Start Recommendation Analysis'}
+                    {getCustomActionLabel(cooldown, customArtists.length, recommendations.length)}
                   </button>
                 </div>
               </div>
             )}
 
-            {isPipelineRunning ? (
+            {isPipelineRunning && (
               <div className="bg-neutral-950/20 border border-neutral-900/80 rounded-2xl p-6 shadow-xl space-y-4">
                 <LoadingScreen step={step} progress={progress} steps={PIPELINE_STEPS} logs={logs} />
                 <div className="flex justify-center mt-2">
@@ -358,7 +275,9 @@ function App() {
                   </button>
                 </div>
               </div>
-            ) : recommendations && recommendations.length > 0 ? (
+            )}
+
+            {!isPipelineRunning && recommendations.length > 0 && (
               <div className="space-y-6 animate-fadeIn w-full">
                 <div className="space-y-1.5">
                   <h2 className="text-2xl font-extrabold text-white tracking-tight">Your Custom Playlist</h2>
@@ -366,7 +285,6 @@ function App() {
                     Fresh, unheard co-listening recommendations based on your unique profile.
                   </p>
                 </div>
-
                 <RecommendationGrid
                   recommendations={recommendations}
                   seedArtists={seedArtists}
@@ -379,49 +297,41 @@ function App() {
                   onRefresh={handleRetry}
                   exportedPlaylistId={exportedPlaylistId}
                   isExporting={isExporting}
-                  onExportPlaylist={handleExportPlaylist}
+                  onExportPlaylist={syncNow}
                 />
               </div>
-            ) : (
-              mode === 'auto' && !pipelineError && (
-                <div className="w-full bg-neutral-900/40 border border-neutral-800/80 backdrop-blur-xl rounded-3xl p-6 md:p-8 shadow-2xl space-y-6 text-left">
-                  <div className="p-5 rounded-2xl bg-neutral-950/40 border border-neutral-800/60 flex items-start gap-4 animate-fadeIn">
-                    <span className="text-2xl text-emerald-400 shrink-0 select-none">🎛</span>
-                    <div className="space-y-1">
-                      <h4 className="text-xs font-bold text-white uppercase tracking-widest font-mono">Listening History Profile</h4>
-                      <p className="text-xs text-neutral-400 leading-relaxed">
-                        We will scan your Spotify top artists across your listening history, select 5 representative seed artists, and discover similar hidden gems through verified Spotify co-listening playlists.
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex justify-center pt-2">
-                    <button
-                      onClick={handleRetry}
-                      disabled={cooldown > 0}
-                      className={`px-8 py-3.5 rounded-full font-bold text-xs uppercase tracking-widest transition-all duration-300 transform hover:scale-[1.03] active:scale-[0.97] ${
-                        cooldown > 0
-                          ? 'bg-neutral-800 border border-neutral-700 text-neutral-500 cursor-not-allowed select-none'
-                          : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:shadow-lg hover:shadow-emerald-500/10 cursor-pointer'
-                      }`}
-                    >
-                      {cooldown > 0
-                        ? `Cooldown: ${Math.floor(cooldown / 60)}:${(cooldown % 60).toString().padStart(2, '0')}`
-                        : 'Start Recommendation Analysis'}
-                    </button>
+            )}
+
+            {!isPipelineRunning && recommendations.length === 0 && mode === 'auto' && !pipelineError && (
+              <div className="w-full bg-neutral-900/40 border border-neutral-800/80 backdrop-blur-xl rounded-3xl p-6 md:p-8 shadow-2xl space-y-6 text-left">
+                <div className="p-5 rounded-2xl bg-neutral-950/40 border border-neutral-800/60 flex items-start gap-4 animate-fadeIn">
+                  <span className="text-2xl text-emerald-400 shrink-0 select-none">🎛</span>
+                  <div className="space-y-1">
+                    <h4 className="text-xs font-bold text-white uppercase tracking-widest font-mono">Listening History Profile</h4>
+                    <p className="text-xs text-neutral-400 leading-relaxed">
+                      We will scan your Spotify top artists across your listening history, select 5 representative seed artists, and discover similar hidden gems through verified Spotify co-listening playlists.
+                    </p>
                   </div>
                 </div>
-              )
+                <div className="flex justify-center pt-2">
+                  <button
+                    onClick={handleRetry}
+                    disabled={cooldown > 0}
+                    className={getCustomActionButtonClasses(cooldown, 1)}
+                  >
+                    {cooldown > 0 ? formatCooldownText(cooldown) : 'Start Recommendation Analysis'}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
-          {/* Sidebar Area: Instant Favorites (Right: 4 columns) */}
           <div className="lg:col-span-4 space-y-6 w-full">
             <InstantFavorites tracks={instantTracks} loading={instantLoading} />
           </div>
         </div>
       </main>
 
-      {/* Footer */}
       <footer className="py-6 border-t border-neutral-900 text-center text-[10px] text-neutral-500 font-semibold tracking-wider uppercase">
         © 2026 fully client-side Spotify co-listening engine
       </footer>

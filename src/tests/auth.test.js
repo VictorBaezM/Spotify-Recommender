@@ -13,7 +13,6 @@ import { useSpotifyToken } from '../hooks/useSpotifyToken';
 vi.mock('../config', () => ({
   SPOTIFY_CLIENT_ID: 'test-client-id',
   REDIRECT_URI: 'http://127.0.0.1:5173/',
-  LASTFM_API_KEY: 'test-lastfm-key',
   SCOPES: 'user-top-read playlist-modify-public',
 }));
 

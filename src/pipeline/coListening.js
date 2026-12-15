@@ -9,14 +9,34 @@ const MAX_PLAYLISTS_TO_INSPECT = 6;
 const TARGET_VERIFIED_PLAYLISTS = 2;
 const COLLABORATOR_BASE_SCORE = 0.68;
 
-/**
- * Normalizes an artist name for case-insensitive matching.
- *
- * @param {string} name - Raw artist name.
- * @returns {string} Trimmed lowercase artist name.
- */
+function defaultDelay(milliseconds) {
+  return new Promise(function waitTimeout(resolve) {
+    setTimeout(resolve, milliseconds);
+  });
+}
+
+function neverAbort() {
+  return false;
+}
+
 function normalizeArtistName(name) {
   return String(name ?? '').trim().toLowerCase();
+}
+
+function compareSimilarByMatchDesc(firstArtist, secondArtist) {
+  return parseFloat(secondArtist.match) - parseFloat(firstArtist.match);
+}
+
+function trackIncludesSeedArtist(track, seedArtist) {
+  if (!track || !Array.isArray(track.artists)) {
+    return false;
+  }
+  for (const trackArtist of track.artists) {
+    if (artistMatchesSeed(trackArtist, seedArtist)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -27,7 +47,9 @@ function normalizeArtistName(name) {
  * @returns {boolean} True if IDs match or normalized names match.
  */
 export function artistMatchesSeed(trackArtist, seedArtist) {
-  if (!trackArtist || !seedArtist) return false;
+  if (!trackArtist || !seedArtist) {
+    return false;
+  }
   if (seedArtist.id && trackArtist.id && trackArtist.id === seedArtist.id) {
     return true;
   }
@@ -45,15 +67,21 @@ export function artistMatchesSeed(trackArtist, seedArtist) {
  * @returns {boolean} True if the playlist is a valid multi-artist co-listening source.
  */
 export function isVerifiedCoListeningPlaylist(tracks, seedArtist) {
-  if (!Array.isArray(tracks) || tracks.length === 0) return false;
+  if (!Array.isArray(tracks) || tracks.length === 0) {
+    return false;
+  }
 
   let containsSeed = false;
   const distinctArtists = new Set();
 
   for (const track of tracks) {
-    if (!Array.isArray(track?.artists)) continue;
+    if (!track || !Array.isArray(track.artists)) {
+      continue;
+    }
     for (const artist of track.artists) {
-      if (!artist?.name) continue;
+      if (!artist || !artist.name) {
+        continue;
+      }
       if (artistMatchesSeed(artist, seedArtist)) {
         containsSeed = true;
       }
@@ -64,14 +92,6 @@ export function isVerifiedCoListeningPlaylist(tracks, seedArtist) {
   return containsSeed && distinctArtists.size >= MIN_DISTINCT_PLAYLIST_ARTISTS;
 }
 
-/**
- * Computes a bounded `(0.55, 1.0]` co-listening similarity score from frequency
- * and cross-playlist co-occurrence counts.
- *
- * @param {number} trackAppearances - Number of tracks by this artist in verified playlists.
- * @param {number} playlistAppearances - Number of distinct verified playlists containing this artist.
- * @returns {string} Fixed-precision numeric string compatible with `aggregateSimilarArtists`.
- */
 function computeCoListeningScore(trackAppearances, playlistAppearances) {
   const weightedCount = trackAppearances + Math.max(0, playlistAppearances - 1) * 2;
   const score = Math.min(1, 0.56 + Math.log1p(weightedCount) * 0.16);
@@ -94,24 +114,29 @@ export function extractCoArtistsFromPlaylists(seedArtist, verifiedPlaylistTrackL
     const seenInThisPlaylist = new Set();
 
     for (const track of tracks) {
-      if (!Array.isArray(track?.artists)) continue;
-      const trackIncludesSeed = track.artists.some(a => artistMatchesSeed(a, seedArtist));
+      if (!track || !Array.isArray(track.artists)) {
+        continue;
+      }
+      const trackIncludesSeed = trackIncludesSeedArtist(track, seedArtist);
 
       for (const artist of track.artists) {
-        if (!artist?.name || artistMatchesSeed(artist, seedArtist)) continue;
-        const key = artist.id || normalizeArtistName(artist.name);
-        const existing = tally.get(key) ?? {
+        if (!artist || !artist.name || artistMatchesSeed(artist, seedArtist)) {
+          continue;
+        }
+
+        const artistKey = artist.id || normalizeArtistName(artist.name);
+        const existing = tally.get(artistKey) ?? {
           name: artist.name,
           id: artist.id || undefined,
           trackCount: 0,
           playlistCount: 0,
         };
         existing.trackCount += 1;
-        if (!seenInThisPlaylist.has(key)) {
+        if (!seenInThisPlaylist.has(artistKey)) {
           existing.playlistCount += 1;
-          seenInThisPlaylist.add(key);
+          seenInThisPlaylist.add(artistKey);
         }
-        tally.set(key, existing);
+        tally.set(artistKey, existing);
 
         if (!trackIncludesSeed && track.id && !directTrackMap.has(track.id)) {
           directTrackMap.set(track.id, track);
@@ -120,21 +145,25 @@ export function extractCoArtistsFromPlaylists(seedArtist, verifiedPlaylistTrackL
     }
   }
 
-  const similarArtists = [...tally.values()]
-    .map(entry => ({
+  const similarArtists = [];
+  for (const entry of tally.values()) {
+    similarArtists.push({
       name: entry.name,
       id: entry.id,
       match: computeCoListeningScore(entry.trackCount, entry.playlistCount),
-    }))
-    .sort((a, b) => parseFloat(b.match) - parseFloat(a.match))
-    .slice(0, limit);
+    });
+  }
 
-  return { similarArtists, directTracks: [...directTrackMap.values()] };
+  similarArtists.sort(compareSimilarByMatchDesc);
+  return {
+    similarArtists: similarArtists.slice(0, limit),
+    directTracks: [...directTrackMap.values()],
+  };
 }
 
 /**
- * Extracts collaborating/co-featured artists from a seed artist's own tracks
- * as a fallback when no verified multi-artist playlists exist.
+ * Extracts collaborating or co-featured artists from a seed artist's tracks
+ * when no verified multi-artist playlists are available.
  *
  * @param {object} seedArtist - Seed artist (`{ id?, name }`).
  * @param {Array<object>} tracks - Tracks returned for the seed artist.
@@ -142,19 +171,23 @@ export function extractCoArtistsFromPlaylists(seedArtist, verifiedPlaylistTrackL
  * @returns {Array<{name: string, match: string, id?: string}>}
  */
 export function extractCollaboratorsFromTracks(seedArtist, tracks, limit = 10) {
-  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  if (!Array.isArray(tracks) || tracks.length === 0) {
+    return [];
+  }
 
   const collaborators = new Map();
   for (const track of tracks) {
-    if (!Array.isArray(track?.artists)) continue;
-    const hasSeed = track.artists.some(a => artistMatchesSeed(a, seedArtist));
-    if (!hasSeed) continue;
+    if (!trackIncludesSeedArtist(track, seedArtist)) {
+      continue;
+    }
 
     for (const artist of track.artists) {
-      if (!artist?.name || artistMatchesSeed(artist, seedArtist)) continue;
-      const key = artist.id || normalizeArtistName(artist.name);
-      if (!collaborators.has(key)) {
-        collaborators.set(key, {
+      if (!artist || !artist.name || artistMatchesSeed(artist, seedArtist)) {
+        continue;
+      }
+      const artistKey = artist.id || normalizeArtistName(artist.name);
+      if (!collaborators.has(artistKey)) {
+        collaborators.set(artistKey, {
           name: artist.name,
           id: artist.id || undefined,
           match: COLLABORATOR_BASE_SCORE.toFixed(4),
@@ -172,56 +205,63 @@ export function extractCollaboratorsFromTracks(seedArtist, tracks, limit = 10) {
  *
  * @param {object} seedArtist - Seed artist (`{ id?, name }`).
  * @param {object} deps - Injected API and timing dependencies.
- * @param {Function} deps.searchPlaylists - `(query, limit) => Promise<Playlist[]>`
- * @param {Function} deps.getPlaylistItems - `(playlistId, limit) => Promise<Track[]>`
- * @param {Function} deps.getArtistTracksViaSearch - `(artistName, limit) => Promise<Track[]>`
- * @param {Function} [deps.delay] - `(ms) => Promise<void>`
  * @param {object} [options] - Tuning and cancellation controls.
- * @param {Function} [options.shouldAbort] - Returns true if the caller cancelled the run.
- * @param {number} [options.maxPlaylistsToInspect=6] - Max search hits to inspect per seed.
- * @param {number} [options.targetVerifiedPlaylists=2] - Stop early once this many playlists verify.
  * @returns {Promise<{ similarArtists: Array<object>, directTracks: Array<object>, source: string }>}
  */
 export async function findSpotifyCoListeningArtists(seedArtist, deps, options = {}) {
-  const {
-    searchPlaylists,
-    getPlaylistItems,
-    getArtistTracksViaSearch,
-    delay = (ms) => new Promise(r => setTimeout(r, ms)),
-  } = deps;
-  const {
-    shouldAbort = () => false,
-    maxPlaylistsToInspect = MAX_PLAYLISTS_TO_INSPECT,
-    targetVerifiedPlaylists = TARGET_VERIFIED_PLAYLISTS,
-  } = options;
+  const searchPlaylistsFn = deps.searchPlaylists;
+  const getPlaylistItemsFn = deps.getPlaylistItems;
+  const getArtistTracksFn = deps.getArtistTracksViaSearch;
+  const waitMs = deps.delay || defaultDelay;
 
-  const playlists = await searchPlaylists(seedArtist.name, maxPlaylistsToInspect);
-  if (shouldAbort()) return { similarArtists: [], directTracks: [], source: 'aborted' };
+  const shouldAbort = options.shouldAbort || neverAbort;
+  const maxPlaylists = options.maxPlaylistsToInspect || MAX_PLAYLISTS_TO_INSPECT;
+  const targetVerified = options.targetVerifiedPlaylists || TARGET_VERIFIED_PLAYLISTS;
+
+  const playlists = await searchPlaylistsFn(seedArtist.name, maxPlaylists);
+  if (shouldAbort()) {
+    return { similarArtists: [], directTracks: [], source: 'aborted' };
+  }
 
   const verifiedTrackLists = [];
-  for (const playlist of (playlists ?? []).slice(0, maxPlaylistsToInspect)) {
-    if (shouldAbort() || verifiedTrackLists.length >= targetVerifiedPlaylists) break;
-    const tracks = await getPlaylistItems(playlist.id, 40);
-    if (shouldAbort()) return { similarArtists: [], directTracks: [], source: 'aborted' };
+  const candidatesToCheck = (playlists || []).slice(0, maxPlaylists);
+  for (const playlist of candidatesToCheck) {
+    if (shouldAbort() || verifiedTrackLists.length >= targetVerified) {
+      break;
+    }
+    const tracks = await getPlaylistItemsFn(playlist.id, 40);
+    if (shouldAbort()) {
+      return { similarArtists: [], directTracks: [], source: 'aborted' };
+    }
     if (isVerifiedCoListeningPlaylist(tracks, seedArtist)) {
       verifiedTrackLists.push(tracks);
     }
-    await delay(120);
+    await waitMs(120);
   }
 
   if (verifiedTrackLists.length > 0) {
     const extracted = extractCoArtistsFromPlaylists(seedArtist, verifiedTrackLists);
     if (extracted.similarArtists.length > 0) {
-      return { ...extracted, source: 'spotify_playlists' };
+      return {
+        similarArtists: extracted.similarArtists,
+        directTracks: extracted.directTracks,
+        source: 'spotify_playlists',
+      };
     }
   }
 
-  if (typeof getArtistTracksViaSearch === 'function') {
-    const seedTracks = await getArtistTracksViaSearch(seedArtist.name, 10);
-    if (shouldAbort()) return { similarArtists: [], directTracks: [], source: 'aborted' };
+  if (typeof getArtistTracksFn === 'function') {
+    const seedTracks = await getArtistTracksFn(seedArtist.name, 10);
+    if (shouldAbort()) {
+      return { similarArtists: [], directTracks: [], source: 'aborted' };
+    }
     const collaborators = extractCollaboratorsFromTracks(seedArtist, seedTracks);
     if (collaborators.length > 0) {
-      return { similarArtists: collaborators, directTracks: [], source: 'spotify_collaborations' };
+      return {
+        similarArtists: collaborators,
+        directTracks: [],
+        source: 'spotify_collaborations',
+      };
     }
   }
 
