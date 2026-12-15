@@ -332,7 +332,7 @@ export function RecommendationGrid({
               type="button"
               onClick={handleSaveAllToPlaylist}
               disabled={displayedTracks.length === 0}
-              className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-neutral-950 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+              className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-neutral-950 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-sm"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -344,7 +344,7 @@ export function RecommendationGrid({
               type="button"
               onClick={onRefresh}
               disabled={isPipelineRunning}
-              className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
               aria-label="Re-run recommendation engine"
             >
               <svg className={`w-3.5 h-3.5 ${isPipelineRunning ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">

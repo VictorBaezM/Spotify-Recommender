@@ -33,14 +33,15 @@ function formatDuration(durationMs) {
 }
 
 /**
- * Clean, Spotify-familiar list row for a recommended track with crisp artwork,
- * docked preview trigger on play or title click, one-click Liked Songs heart,
+ * Clean, Spotify-familiar list row for a recommended track featuring a circular
+ * album cover with a high-contrast play/pause overlay, one-click Liked Songs heart,
  * playlist picker trigger, and batch selection checkbox.
  *
  * @param {{
  *   track: object,
  *   index: number,
  *   isActivePreview: boolean,
+ *   isPlaying?: boolean,
  *   isLiked: boolean,
  *   isLikePending: boolean,
  *   isSelected: boolean,
@@ -88,16 +89,24 @@ export function TrackRow({
   }
 
   const rowTone = isActivePreview
-    ? 'bg-emerald-500/[0.09] border-emerald-500/35'
+    ? 'bg-emerald-500/[0.08] border-emerald-500/30'
     : 'bg-[#13161b]/70 hover:bg-[#1a1e25] border-white/[0.06] hover:border-white/12';
 
+  const coverRingTone = isActivePreview
+    ? 'ring-2 ring-white/80 shadow-lg shadow-black/50'
+    : 'ring-1 ring-white/15 group-hover:ring-white/35';
+
+  const overlayVisibility = isActivePreview
+    ? 'opacity-100 bg-black/55'
+    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 active:opacity-100 bg-black/50';
+
   const heartTone = isLiked
-    ? 'text-emerald-400 bg-emerald-500/12 border-emerald-500/30 hover:bg-emerald-500/20'
-    : 'text-neutral-400 hover:text-white bg-white/[0.03] border-white/10 hover:border-white/25';
+    ? 'text-emerald-400 bg-emerald-500/12 hover:bg-emerald-500/20'
+    : 'text-neutral-400 hover:text-white hover:bg-white/[0.08]';
 
   return (
     <div
-      className={`group flex items-center gap-3 sm:gap-4 px-3 sm:px-4 py-2.5 rounded-xl border transition-all duration-200 ${rowTone}`}
+      className={`group flex items-center gap-3 sm:gap-4 px-3 sm:px-4 py-2.5 rounded-2xl border transition-all duration-200 ${rowTone}`}
     >
       <label className="flex items-center justify-center shrink-0 cursor-pointer" title="Select for batch save">
         <input
@@ -119,7 +128,7 @@ export function TrackRow({
             <span className="w-[2.5px] h-full rounded-full bg-emerald-400 eq-bar eq-bar-delay-2"></span>
           </span>
         ) : (
-          <span className={`text-xs font-mono ${isActivePreview ? 'text-emerald-400 font-bold' : 'text-neutral-500'}`}>
+          <span className={`text-xs font-mono ${isActivePreview ? 'text-white font-bold' : 'text-neutral-500'}`}>
             {index + 1}
           </span>
         )}
@@ -129,29 +138,36 @@ export function TrackRow({
         type="button"
         onClick={handlePreviewClick}
         aria-label={isPlaying ? `Pause preview for ${trackName}` : `Play preview for ${trackName}`}
-        className="relative w-12 h-12 rounded-lg overflow-hidden bg-neutral-900 border border-white/10 shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        className={`relative w-12 h-12 rounded-full overflow-hidden bg-neutral-900 shrink-0 cursor-pointer transition-all duration-200 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${coverRingTone}`}
       >
         {albumArt ? (
-          <img src={albumArt} alt={albumName || trackName} className="w-full h-full object-cover" loading="lazy" />
+          <img
+            src={albumArt}
+            alt={albumName || trackName}
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+            loading="lazy"
+          />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-neutral-500 text-base">♫</div>
         )}
         <span
-          className={`absolute inset-0 flex items-center justify-center bg-black/55 transition-opacity ${
-            isActivePreview ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-          }`}
+          className={`absolute inset-0 flex items-center justify-center backdrop-blur-[1.5px] transition-all duration-200 ${overlayVisibility}`}
         >
-          <span className="w-7 h-7 rounded-full bg-emerald-500 text-neutral-950 flex items-center justify-center shadow-md">
-            {isPlaying ? (
-              <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-                <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
-              </svg>
-            ) : (
-              <svg className="w-3.5 h-3.5 fill-current ml-0.5" viewBox="0 0 24 24">
-                <path d="M8 5v14l11-7z" />
-              </svg>
-            )}
-          </span>
+          {isPlaying ? (
+            <svg
+              className="w-5 h-5 fill-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
+              viewBox="0 0 24 24"
+            >
+              <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
+            </svg>
+          ) : (
+            <svg
+              className="w-5 h-5 fill-white ml-0.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
+              viewBox="0 0 24 24"
+            >
+              <path d="M8 5v14l11-7z" />
+            </svg>
+          )}
         </span>
       </button>
 
@@ -181,12 +197,12 @@ export function TrackRow({
         {durationLabel && (
           <span className="text-xs font-mono text-neutral-500 w-10 text-right">{durationLabel}</span>
         )}
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
           {matchPercent}% match
         </span>
       </div>
 
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         <button
           type="button"
           onClick={handleLikeClick}
@@ -194,7 +210,7 @@ export function TrackRow({
           aria-pressed={isLiked}
           aria-label={isLiked ? `Remove ${trackName} from Liked Songs` : `Save ${trackName} to Liked Songs`}
           title={isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer disabled:opacity-50 ${heartTone}`}
+          className={`w-9 h-9 rounded-full flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${heartTone}`}
         >
           {isLikePending ? (
             <span className="w-3.5 h-3.5 border-2 border-emerald-400/30 border-t-emerald-400 rounded-full animate-spin"></span>
@@ -214,7 +230,7 @@ export function TrackRow({
           onClick={handlePlaylistClick}
           aria-label={`Add ${trackName} to a playlist`}
           title="Add to playlist"
-          className="h-9 px-2.5 sm:px-3 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 hover:border-white/25 text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1.5 transition-all cursor-pointer"
+          className="h-8 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.12] text-xs font-semibold text-neutral-300 hover:text-white flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -229,7 +245,7 @@ export function TrackRow({
             rel="noopener noreferrer"
             aria-label={`Open ${trackName} on Spotify`}
             title="Open in Spotify"
-            className="w-9 h-9 rounded-xl bg-white/[0.03] hover:bg-white/10 border border-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors"
+            className="w-8 h-8 rounded-full hover:bg-white/[0.08] text-neutral-400 hover:text-white flex items-center justify-center transition-colors"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />

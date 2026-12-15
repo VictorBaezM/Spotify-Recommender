@@ -20,12 +20,14 @@ function getCardArtwork(track) {
 }
 
 /**
- * Displays a redesigned recommended track card for Grid View with crisp artwork,
- * docked preview playback on artwork or title click, Liked Songs toggle, and playlist picker.
+ * Displays a recommended track card for Grid View with a circular album cover,
+ * high-contrast centered play/pause glyph on hover/press/active, Liked Songs heart,
+ * and playlist picker button.
  *
  * @param {{
  *   track: object,
  *   isActivePreview: boolean,
+ *   isPlaying?: boolean,
  *   isLiked: boolean,
  *   isLikePending: boolean,
  *   isSelected: boolean,
@@ -71,24 +73,53 @@ export function RecommendationCard({
   }
 
   const cardTone = isActivePreview
-    ? 'bg-emerald-500/[0.08] border-emerald-500/45 shadow-emerald-500/10'
+    ? 'bg-emerald-500/[0.08] border-emerald-500/40 shadow-emerald-500/10'
     : 'bg-[#14171c] border-white/[0.08] hover:border-white/20 hover:bg-[#191d24]';
 
+  const coverRingTone = isActivePreview
+    ? 'ring-2 ring-white/80 shadow-xl shadow-black/60'
+    : 'ring-1 ring-white/15 group-hover:ring-white/35 shadow-lg shadow-black/40';
+
+  const overlayVisibility = isActivePreview
+    ? 'opacity-100 bg-black/50'
+    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 active:opacity-100 bg-black/45';
+
   const heartTone = isLiked
-    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/25'
-    : 'bg-white/[0.04] border-white/10 text-neutral-300 hover:text-white hover:border-white/25';
+    ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+    : 'bg-white/[0.05] text-neutral-300 hover:text-white hover:bg-white/[0.12]';
 
   return (
     <article
-      className={`group relative flex flex-col justify-between rounded-2xl border p-3.5 transition-all duration-200 shadow-lg hover:shadow-xl ${cardTone}`}
+      className={`group relative flex flex-col justify-between rounded-2xl border p-4 transition-all duration-200 shadow-lg hover:shadow-xl ${cardTone}`}
     >
-      <div className="space-y-3">
-        <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-neutral-900 border border-white/10">
+      <div className="space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            className="flex items-center justify-center cursor-pointer"
+            title="Select for batch save"
+          >
+            <input
+              id={`select-card-track-${track.id}`}
+              name={`select-card-track-${track.id}`}
+              type="checkbox"
+              checked={isSelected}
+              onChange={handleSelectChange}
+              aria-label={`Select ${trackName}`}
+              className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
+            />
+          </label>
+
+          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            {matchPercent}% match
+          </span>
+        </div>
+
+        <div className="flex justify-center py-1">
           <button
             type="button"
             onClick={handlePreviewClick}
             aria-label={isPlaying ? `Pause preview for ${trackName}` : `Play preview for ${trackName}`}
-            className="relative w-full h-full block cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            className={`relative aspect-square w-40 sm:w-44 max-w-full rounded-full overflow-hidden bg-neutral-900 block cursor-pointer transition-all duration-200 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${coverRingTone}`}
           >
             {albumArt ? (
               <img
@@ -103,46 +134,33 @@ export function RecommendationCard({
               </div>
             )}
 
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent opacity-80 group-hover:opacity-95 transition-opacity"></div>
-
-            <span className="absolute bottom-3 right-3 w-11 h-11 rounded-full bg-emerald-500 hover:bg-emerald-400 text-neutral-950 flex items-center justify-center shadow-xl transition-transform group-hover:scale-105">
+            <span
+              className={`absolute inset-0 flex items-center justify-center backdrop-blur-[2px] transition-all duration-200 ${overlayVisibility}`}
+            >
               {isPlaying ? (
-                <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
+                <svg
+                  className="w-11 h-11 fill-white drop-shadow-[0_4px_14px_rgba(0,0,0,0.85)]"
+                  viewBox="0 0 24 24"
+                >
                   <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
                 </svg>
               ) : (
-                <svg className="w-5 h-5 fill-current ml-0.5" viewBox="0 0 24 24">
+                <svg
+                  className="w-11 h-11 fill-white ml-1 drop-shadow-[0_4px_14px_rgba(0,0,0,0.85)]"
+                  viewBox="0 0 24 24"
+                >
                   <path d="M8 5v14l11-7z" />
                 </svg>
               )}
             </span>
           </button>
-
-          <label
-            className="absolute top-2.5 left-2.5 w-7 h-7 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
-            title="Select for batch save"
-          >
-            <input
-              id={`select-card-track-${track.id}`}
-              name={`select-card-track-${track.id}`}
-              type="checkbox"
-              checked={isSelected}
-              onChange={handleSelectChange}
-              aria-label={`Select ${trackName}`}
-              className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
-            />
-          </label>
-
-          <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-black/75 backdrop-blur-md text-emerald-400 border border-emerald-500/30 pointer-events-none">
-            {matchPercent}% match
-          </span>
         </div>
 
-        <div className="min-w-0 space-y-0.5 px-0.5">
+        <div className="min-w-0 space-y-0.5 text-center px-1">
           <button
             type="button"
             onClick={handlePreviewClick}
-            className="block w-full text-left cursor-pointer focus:outline-none focus-visible:underline"
+            className="block w-full text-center cursor-pointer focus:outline-none focus-visible:underline"
           >
             <h4
               className={`font-bold text-sm truncate leading-snug transition-colors ${
@@ -159,7 +177,7 @@ export function RecommendationCard({
         </div>
       </div>
 
-      <div className="mt-3.5 pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2">
+      <div className="mt-4 pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -168,7 +186,7 @@ export function RecommendationCard({
             aria-pressed={isLiked}
             aria-label={isLiked ? `Remove ${trackName} from Liked Songs` : `Save ${trackName} to Liked Songs`}
             title={isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
-            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50 ${heartTone}`}
+            className={`h-8 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${heartTone}`}
           >
             <svg
               className={`w-3.5 h-3.5 ${isLiked ? 'fill-emerald-400 stroke-emerald-400 animate-heartPop' : 'fill-none stroke-current'}`}
@@ -185,7 +203,7 @@ export function RecommendationCard({
             onClick={handlePlaylistClick}
             aria-label={`Add ${trackName} to a playlist`}
             title="Add to playlist"
-            className="h-8 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 hover:border-white/25 text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1 transition-all cursor-pointer"
+            className="h-8 px-3 rounded-full bg-white/[0.05] hover:bg-white/[0.12] text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -201,7 +219,7 @@ export function RecommendationCard({
             rel="noopener noreferrer"
             aria-label={`Open ${trackName} on Spotify`}
             title="Open in Spotify"
-            className="w-8 h-8 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
+            className="w-8 h-8 rounded-full hover:bg-white/[0.1] text-neutral-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />

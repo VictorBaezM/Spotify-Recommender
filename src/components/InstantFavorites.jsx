@@ -105,7 +105,9 @@ export function InstantFavorites({
         <button
           type="button"
           onClick={handlePreviewClick}
-          className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-neutral-900 border border-white/10 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          className={`relative w-11 h-11 rounded-full overflow-hidden shrink-0 bg-neutral-900 cursor-pointer transition-all duration-200 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+            isActive ? 'ring-2 ring-white/80 shadow-md' : 'ring-1 ring-white/15 group-hover:ring-white/35'
+          }`}
           aria-label={isPlayingThis ? `Pause preview for ${trackName}` : `Play preview for ${trackName}`}
         >
           {albumImage ? (
@@ -116,16 +118,16 @@ export function InstantFavorites({
             </div>
           )}
           <span
-            className={`absolute inset-0 flex items-center justify-center bg-black/60 transition-opacity ${
-              isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            className={`absolute inset-0 flex items-center justify-center backdrop-blur-[1.5px] transition-all duration-200 ${
+              isActive ? 'opacity-100 bg-black/55' : 'opacity-0 group-hover:opacity-100 active:opacity-100 bg-black/50'
             }`}
           >
             {isPlayingThis ? (
-              <svg className="w-3.5 h-3.5 fill-emerald-400" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 fill-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" viewBox="0 0 24 24">
                 <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
               </svg>
             ) : (
-              <svg className="w-3.5 h-3.5 fill-white ml-0.5" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 fill-white ml-0.5 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" viewBox="0 0 24 24">
                 <path d="M8 5v14l11-7z" />
               </svg>
             )}
@@ -152,7 +154,7 @@ export function InstantFavorites({
             disabled={isLikePending}
             aria-pressed={isLiked}
             aria-label={isLiked ? `Remove ${trackName} from Liked Songs` : `Save ${trackName} to Liked Songs`}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+            className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
               isLiked ? 'text-emerald-400 bg-emerald-500/12' : 'text-neutral-400 hover:text-white hover:bg-white/10'
             }`}
           >
@@ -169,7 +171,7 @@ export function InstantFavorites({
             type="button"
             onClick={handlePlaylistClick}
             aria-label={`Add ${trackName} to a playlist`}
-            className="w-7 h-7 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+            className="w-7 h-7 rounded-full text-neutral-400 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
