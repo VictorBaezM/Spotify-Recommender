@@ -5,6 +5,9 @@ const PKCE_VERIFIER_KEY = 'pkce_verifier';
 const OAUTH_STATE_KEY = 'spotify_oauth_state';
 const TOKEN_KEY = 'spotify_token';
 
+let inFlightExchangeCode = null;
+let inFlightExchangePromise = null;
+
 function generateOAuthState() {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -51,14 +54,7 @@ export async function redirectToSpotifyLogin() {
   window.location.href = authorizeUrl;
 }
 
-/**
- * Exchanges an OAuth authorization code for a Spotify access/refresh token pair.
- *
- * @param {string} code - Authorization code returned by Spotify.
- * @param {string|null} [returnedState=null] - OAuth state returned in callback URL.
- * @returns {Promise<object>} Stored Spotify token object with `expires_at`.
- */
-export async function exchangeCodeForToken(code, returnedState = null) {
+async function performCodeExchange(code, returnedState) {
   const expectedState = sessionStorage.getItem(OAUTH_STATE_KEY);
   if (expectedState && returnedState !== expectedState) {
     sessionStorage.removeItem(PKCE_VERIFIER_KEY);
@@ -84,7 +80,19 @@ export async function exchangeCodeForToken(code, returnedState = null) {
   });
 
   if (!response.ok) {
-    throw new Error(`Token exchange failed: ${response.status}`);
+    let detail = '';
+    try {
+      if (typeof response.json === 'function') {
+        const errorBody = await response.json();
+        const description = (errorBody && (errorBody.error_description || errorBody.error)) || '';
+        if (description) {
+          detail = ` (${description})`;
+        }
+      }
+    } catch {
+      // Non-JSON or empty error response
+    }
+    throw new Error(`Token exchange failed: ${response.status}${detail}`);
   }
 
   const token = await response.json();
@@ -93,6 +101,33 @@ export async function exchangeCodeForToken(code, returnedState = null) {
   sessionStorage.removeItem(PKCE_VERIFIER_KEY);
   sessionStorage.removeItem(OAUTH_STATE_KEY);
   return token;
+}
+
+/**
+ * Exchanges an OAuth authorization code for a Spotify access/refresh token pair.
+ * Deduplicates concurrent exchanges for the same single-use code (e.g. React StrictMode).
+ *
+ * @param {string} code - Authorization code returned by Spotify.
+ * @param {string|null} [returnedState=null] - OAuth state returned in callback URL.
+ * @returns {Promise<object>} Stored Spotify token object with `expires_at`.
+ */
+export async function exchangeCodeForToken(code, returnedState = null) {
+  if (inFlightExchangePromise && inFlightExchangeCode === code) {
+    return inFlightExchangePromise;
+  }
+
+  inFlightExchangeCode = code;
+  const exchangePromise = performCodeExchange(code, returnedState);
+  inFlightExchangePromise = exchangePromise;
+
+  try {
+    return await exchangePromise;
+  } finally {
+    if (inFlightExchangePromise === exchangePromise) {
+      inFlightExchangeCode = null;
+      inFlightExchangePromise = null;
+    }
+  }
 }
 
 /**

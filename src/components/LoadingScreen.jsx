@@ -1,11 +1,13 @@
+import { useState } from 'react';
+
 function getStepTextClass(isDone, isActive) {
   if (isActive) {
-    return 'text-emerald-400 font-medium scale-[1.02] origin-left';
+    return 'text-emerald-400 font-semibold';
   }
   if (isDone) {
-    return 'text-neutral-400';
+    return 'text-neutral-300';
   }
-  return 'text-neutral-600';
+  return 'text-neutral-500';
 }
 
 function getStepBadgeClass(isDone, isActive) {
@@ -13,9 +15,9 @@ function getStepBadgeClass(isDone, isActive) {
     return 'bg-emerald-500/20 border-emerald-500 text-emerald-400 font-bold';
   }
   if (isActive) {
-    return 'border-emerald-400 text-emerald-400 animate-pulse bg-emerald-500/10';
+    return 'border-emerald-400 text-emerald-400 animate-pulse bg-emerald-500/15';
   }
-  return 'border-neutral-700 text-neutral-600';
+  return 'border-white/15 text-neutral-600';
 }
 
 function getStepSymbol(isDone, isActive) {
@@ -51,15 +53,25 @@ function scrollLogContainerToBottom(element) {
 }
 
 /**
- * Renders live step-by-step progress and scrolling diagnostics while the pipeline runs.
+ * Renders live step-by-step progress, circular progress ring, linear progress bar,
+ * and an expandable technical diagnostics console while the pipeline runs.
  *
  * @param {{ step: number, progress: number, steps: Array<string>, logs: Array<string> }} props
  */
 export function LoadingScreen({ step, progress, steps, logs }) {
+  const [showLogs, setShowLogs] = useState(false);
+
   const safeStep = step >= 0 ? step : 0;
-  const totalPercent = Math.round((safeStep / steps.length) * 100);
-  const strokeRatio = step >= 0 ? (step + 1) / steps.length : 0;
+  const stepFraction = progress > 0 ? progress / 100 : 0;
+  const smoothPercent = Math.min(99, Math.round(((safeStep + stepFraction) / steps.length) * 100));
+  const strokeRatio = step >= 0 ? Math.min(1, (safeStep + Math.max(0.15, stepFraction)) / steps.length) : 0;
   const strokeOffset = 251.2 - 251.2 * strokeRatio;
+
+  function handleToggleLogs() {
+    setShowLogs(function flipLogsVisibility(previous) {
+      return !previous;
+    });
+  }
 
   function renderStepItem(label, index) {
     const isDone = index < step;
@@ -70,13 +82,13 @@ export function LoadingScreen({ step, progress, steps, logs }) {
         key={label}
         className={`flex items-center gap-3 text-sm transition-all duration-300 ${getStepTextClass(isDone, isActive)}`}
       >
-        <div className={`flex items-center justify-center w-5 h-5 rounded-full border text-[11px] transition-all duration-300 ${getStepBadgeClass(isDone, isActive)}`}>
+        <div className={`flex items-center justify-center w-5 h-5 rounded-full border text-[11px] shrink-0 transition-all duration-300 ${getStepBadgeClass(isDone, isActive)}`}>
           {getStepSymbol(isDone, isActive)}
         </div>
-        <div className="flex-1 flex justify-between items-center">
+        <div className="flex-1 flex justify-between items-center gap-2">
           <span>{label}</span>
           {isActive && progress >= 0 && (
-            <span className="text-xs font-mono px-2 py-0.5 rounded bg-neutral-800 text-emerald-400 border border-emerald-500/20 animate-pulse">
+            <span className="text-xs font-mono px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-400 border border-emerald-500/25">
               {progress}%
             </span>
           )}
@@ -94,58 +106,74 @@ export function LoadingScreen({ step, progress, steps, logs }) {
   }
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] text-gray-200 px-4 py-8 max-w-lg mx-auto w-full">
-      <div className="w-full bg-neutral-900/60 backdrop-blur-md rounded-2xl border border-neutral-800 p-8 shadow-2xl space-y-6">
-        <div className="text-center space-y-2">
-          <h2 className="text-2xl font-bold tracking-tight text-white bg-clip-text text-transparent bg-gradient-to-r from-white to-neutral-400">
-            Analyzing Your Music Profile
+    <div className="flex flex-col items-center justify-center text-gray-200 w-full max-w-xl mx-auto">
+      <div className="w-full bg-[#13161b] rounded-2xl border border-white/[0.08] p-6 sm:p-8 shadow-2xl space-y-6">
+        <div className="text-center space-y-1.5">
+          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+            Building Your Recommendations
           </h2>
-          <p className="text-sm text-neutral-400">
-            Curating personalized unheard gems using co-listening data...
+          <p className="text-xs sm:text-sm text-neutral-400">
+            Discovering fresh, unheard tracks through verified Spotify co-listening playlists.
           </p>
         </div>
 
-        <div className="flex justify-center py-4">
-          <div className="relative flex items-center justify-center w-24 h-24 rounded-full bg-neutral-800/80 border border-neutral-700 shadow-inner">
-            <div className="absolute inset-0 rounded-full border-2 border-emerald-500 animate-ping opacity-25"></div>
+        <div className="flex flex-col items-center gap-4 py-2">
+          <div className="relative flex items-center justify-center w-24 h-24 rounded-full bg-[#0b0c0e] border border-white/10 shadow-inner">
+            <div className="absolute inset-0 rounded-full border-2 border-emerald-500/40 animate-ping opacity-25"></div>
             <svg className="w-20 h-20 transform -rotate-90" viewBox="0 0 100 100">
-              <circle cx="50" cy="50" r="40" stroke="rgba(63, 63, 70, 0.4)" strokeWidth="6" fill="transparent" />
+              <circle cx="50" cy="50" r="40" stroke="rgba(255, 255, 255, 0.08)" strokeWidth="6" fill="transparent" />
               <circle
                 cx="50"
                 cy="50"
                 r="40"
                 stroke="#1DB954"
                 strokeWidth="6"
+                strokeLinecap="round"
                 fill="transparent"
                 strokeDasharray="251.2"
                 strokeDashoffset={strokeOffset}
                 className="transition-all duration-500 ease-out"
               />
             </svg>
-            <span className="absolute text-sm font-semibold text-white font-mono">
-              {totalPercent}%
+            <span className="absolute text-sm font-bold text-white font-mono">
+              {smoothPercent}%
             </span>
+          </div>
+
+          <div className="w-full h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all duration-500 ease-out"
+              style={{ width: `${Math.max(6, smoothPercent)}%` }}
+            ></div>
           </div>
         </div>
 
-        <ul className="space-y-3.5 pt-2">
+        <ul className="space-y-3 pt-1">
           {steps.map(renderStepItem)}
         </ul>
 
         {logs && logs.length > 0 && (
-          <div className="mt-6 border border-neutral-800 bg-black/40 rounded-xl p-4 space-y-2 text-left">
-            <div className="flex items-center justify-between border-b border-neutral-800/80 pb-2 mb-2 select-none">
-              <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-400 font-mono">
-                System Diagnostic Console
-              </span>
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-            </div>
-            <div
-              className="max-h-36 overflow-y-auto text-[11px] font-mono text-neutral-300 space-y-1.5 scrollbar-thin scrollbar-thumb-neutral-800 select-text"
-              ref={scrollLogContainerToBottom}
+          <div className="pt-2 border-t border-white/[0.07] space-y-2.5 text-left">
+            <button
+              type="button"
+              onClick={handleToggleLogs}
+              className="flex items-center justify-between w-full text-xs font-semibold text-neutral-400 hover:text-white transition-colors cursor-pointer"
             >
-              {logs.map(renderLogLine)}
-            </div>
+              <span className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span>{showLogs ? 'Hide technical progress log' : `Show technical progress log (${logs.length})`}</span>
+              </span>
+              <span className="font-mono text-[10px]">{showLogs ? '▲' : '▼'}</span>
+            </button>
+
+            {showLogs && (
+              <div
+                className="max-h-36 overflow-y-auto rounded-xl border border-white/10 bg-[#0b0c0e] p-3 text-[11px] font-mono text-neutral-300 space-y-1.5 select-text"
+                ref={scrollLogContainerToBottom}
+              >
+                {logs.map(renderLogLine)}
+              </div>
+            )}
           </div>
         )}
       </div>

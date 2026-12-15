@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../App';
 import * as useSpotifyTokenMod from '../hooks/useSpotifyToken';
@@ -15,6 +15,7 @@ const MOCK_BATCH_1 = [
     id: 't1',
     name: 'Zebra Song',
     uri: 'spotify:track:t1',
+    duration_ms: 215000,
     _score: 0.92,
     popularity: 60,
     artists: [{ name: 'Beach House' }],
@@ -25,6 +26,7 @@ const MOCK_BATCH_1 = [
     id: 't2',
     name: 'Alpha Track',
     uri: 'spotify:track:t2',
+    duration_ms: 198000,
     _score: 0.81,
     popularity: 95,
     artists: [{ name: 'MGMT' }],
@@ -38,6 +40,7 @@ const MOCK_BATCH_2 = [
     id: 't3',
     name: 'Fresh Gem',
     uri: 'spotify:track:t3',
+    duration_ms: 240000,
     _score: 0.88,
     artists: [{ name: 'Pond' }],
     album: { name: 'Tasmania', images: [] },
@@ -47,19 +50,21 @@ const MOCK_BATCH_2 = [
 describe('App UI Integration', () => {
   let mockRun;
   let mockAbort;
+  let mockLogin;
   let pipelineState;
 
   beforeEach(() => {
     vi.clearAllMocks();
     mockRun = vi.fn();
     mockAbort = vi.fn();
+    mockLogin = vi.fn();
 
     useSpotifyTokenMod.useSpotifyToken.mockReturnValue({
       token: { access_token: 'tok-1', expires_at: Date.now() + 3600000 },
       tokenRef: { current: { access_token: 'tok-1' } },
       loading: false,
       error: null,
-      login: vi.fn(),
+      login: mockLogin,
       logout: vi.fn(),
     });
 
@@ -82,23 +87,35 @@ describe('App UI Integration', () => {
     spotifyApi.getRecentlyPlayed.mockResolvedValue([]);
     spotifyApi.getCurrentUserId.mockResolvedValue('user-1');
     spotifyApi.getUserPlaylists.mockResolvedValue([
-      { id: 'pl-existing', name: 'My Co-Listening Mix', owner: { id: 'user-1' } },
+      { id: 'pl-existing', name: 'My Co-Listening Mix', owner: { id: 'user-1' }, items: { total: 25 } },
+      { id: 'pl-chill', name: 'Late Night Drives', owner: { id: 'user-1' }, items: { total: 14 } },
     ]);
     spotifyApi.replacePlaylistTracks.mockResolvedValue({ snapshot_id: 'snap-1' });
     spotifyApi.updatePlaylistDetails.mockResolvedValue({ success: true });
+    spotifyApi.addTracksToPlaylist.mockResolvedValue({ snapshot_id: 'snap-add' });
+    spotifyApi.createPlaylist.mockResolvedValue({
+      id: 'pl-created',
+      name: 'Fresh Finds',
+      owner: { id: 'user-1' },
+    });
     spotifyApi.searchArtist.mockResolvedValue([
       { id: 'art-mgmt', name: 'MGMT', images: [] },
     ]);
+    spotifyApi.checkLibraryContains.mockResolvedValue({
+      'spotify:track:t1': false,
+      'spotify:track:t2': false,
+    });
+    spotifyApi.saveTracksToLibrary.mockResolvedValue({ success: true });
+    spotifyApi.removeTracksFromLibrary.mockResolvedValue({ success: true });
+    spotifyApi.getLastSpotifyError.mockReturnValue(null);
   });
 
   it('keeps Custom Blend accessible after Auto Mode recommendations load and runs with custom seeds', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Auto Mode recommendations are visible
     expect(screen.getByText('Zebra Song')).toBeInTheDocument();
 
-    // Switch to Custom Blend mode while recommendations are already loaded
     await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
     expect(mockAbort).toHaveBeenCalled();
 
@@ -129,7 +146,6 @@ describe('App UI Integration', () => {
     );
     expect(await screen.findByText('✓ Synced')).toBeInTheDocument();
 
-    // Simulate second pipeline run producing a brand new recommendations array
     pipelineState = {
       ...pipelineState,
       recommendations: MOCK_BATCH_2,
@@ -164,7 +180,7 @@ describe('App UI Integration', () => {
     expect(screen.queryByText(/Playlist auto-sync failed/i)).not.toBeInTheDocument();
   });
 
-  it('supports sorting recommendations and toggling full-card Spotify embed preview', async () => {
+  it('opens the unified docked preview player when clicking a song name, supports next/prev, and closes cleanly', async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -175,11 +191,108 @@ describe('App UI Integration', () => {
     expect(headings[0]).toBe('Alpha Track');
     expect(headings[1]).toBe('Zebra Song');
 
-    // Click card play trigger -> renders Spotify iframe; click close -> restores static card
-    await user.click(screen.getByLabelText('Play preview for Alpha Track'));
-    expect(screen.getByTitle('Alpha Track by MGMT')).toBeInTheDocument();
+    // Clicking the song title opens it in the docked preview player (not crushed inside the card)
+    await user.click(screen.getByText('Alpha Track'));
+    const playerDock = screen.getByLabelText('Track preview player');
+    expect(await within(playerDock).findByTitle('Alpha Track by MGMT')).toBeInTheDocument();
 
-    await user.click(screen.getByLabelText('Close preview for Alpha Track'));
-    expect(screen.queryByTitle('Alpha Track by MGMT')).not.toBeInTheDocument();
+    // Advance to next track in queue
+    await user.click(within(playerDock).getByLabelText('Preview next track'));
+    expect(await within(playerDock).findByTitle('Zebra Song by Beach House')).toBeInTheDocument();
+
+    // Close preview bar
+    await user.click(within(playerDock).getByLabelText('Close preview for Zebra Song'));
+    expect(screen.queryByLabelText('Track preview player')).not.toBeInTheDocument();
+  });
+
+  it('saves and removes tracks from Liked Songs with one click and prompts reconnect on 403 scope error', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const likeBtn = screen.getByLabelText('Save Zebra Song to Liked Songs');
+    await user.click(likeBtn);
+
+    await waitFor(() => {
+      expect(spotifyApi.saveTracksToLibrary).toHaveBeenCalledWith(
+        ['spotify:track:t1'],
+        expect.any(Object)
+      );
+    });
+    expect(await screen.findByText(/Saved "Zebra Song" to Liked Songs/i)).toBeInTheDocument();
+
+    // Simulate 403 missing scope on removing the track
+    spotifyApi.removeTracksFromLibrary.mockResolvedValueOnce(null);
+    spotifyApi.getLastSpotifyError.mockReturnValueOnce({ status: 403, message: 'Insufficient client scope' });
+
+    const unlikeBtn = screen.getByLabelText('Remove Zebra Song from Liked Songs');
+    await user.click(unlikeBtn);
+
+    expect(await screen.findByText(/Liked Songs permission needed/i)).toBeInTheDocument();
+  });
+
+  it('adds a single track to an existing playlist and creates a new playlist via Playlist Picker modal', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByLabelText('Add Zebra Song to a playlist'));
+    const dialog = await screen.findByRole('dialog', { name: 'Add to Spotify playlist' });
+
+    const addToChillBtn = await within(dialog).findByRole('button', { name: 'Add to Late Night Drives' });
+    await user.click(addToChillBtn);
+
+    await waitFor(() => {
+      expect(spotifyApi.addTracksToPlaylist).toHaveBeenCalledWith(
+        'pl-chill',
+        ['spotify:track:t1'],
+        expect.any(Object)
+      );
+    });
+    expect(await within(dialog).findByText('✓ Added')).toBeInTheDocument();
+
+    // Create a brand new playlist right inside the picker
+    await user.click(within(dialog).getByRole('button', { name: /Create New Playlist/i }));
+    const nameInput = within(dialog).getByLabelText('New Playlist Name');
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Fresh Finds');
+    await user.click(within(dialog).getByRole('button', { name: 'Create & Add' }));
+
+    await waitFor(() => {
+      expect(spotifyApi.createPlaylist).toHaveBeenCalledWith(
+        'Fresh Finds',
+        expect.any(String),
+        expect.any(Object)
+      );
+    });
+    expect(spotifyApi.addTracksToPlaylist).toHaveBeenLastCalledWith(
+      'pl-created',
+      ['spotify:track:t1'],
+      expect.any(Object)
+    );
+  });
+
+  it('supports batch track selection, filtering, and switching between List and Grid views', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Select both tracks via checkboxes -> batch bar appears
+    await user.click(screen.getByLabelText('Select Zebra Song'));
+    await user.click(screen.getByLabelText('Select Alpha Track'));
+    expect(screen.getByText(/songs selected/i)).toBeInTheDocument();
+
+    // Batch like selected tracks
+    await user.click(screen.getByRole('button', { name: /Like Selected/i }));
+    await waitFor(() => {
+      expect(spotifyApi.saveTracksToLibrary).toHaveBeenCalledWith(
+        ['spotify:track:t1', 'spotify:track:t2'],
+        expect.any(Object)
+      );
+    });
+
+    // Switch to Grid view and filter recommendations
+    await user.click(screen.getByLabelText('Grid view'));
+    const filterInput = screen.getByLabelText('Filter recommendations');
+    await user.type(filterInput, 'MGMT');
+    expect(screen.getByText('Alpha Track')).toBeInTheDocument();
+    expect(screen.queryByText('Zebra Song')).not.toBeInTheDocument();
   });
 });

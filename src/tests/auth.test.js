@@ -65,6 +65,25 @@ describe('PKCE & Spotify Auth', () => {
     expect(sessionStorage.getItem('spotify_oauth_state')).toBeNull();
   });
 
+  it('deduplicates concurrent code exchanges for the same OAuth code (React StrictMode safe)', async () => {
+    sessionStorage.setItem('pkce_verifier', 'verifier-strict');
+    sessionStorage.setItem('spotify_oauth_state', 'state-strict');
+
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ access_token: 'strict-tok', refresh_token: 'ref', expires_in: 3600 }),
+    });
+
+    const [firstToken, secondToken] = await Promise.all([
+      exchangeCodeForToken('single-use-code', 'state-strict'),
+      exchangeCodeForToken('single-use-code', 'state-strict'),
+    ]);
+
+    expect(firstToken.access_token).toBe('strict-tok');
+    expect(secondToken.access_token).toBe('strict-tok');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('refreshes token preserving existing refresh_token if omitted by Spotify', async () => {
     fetch.mockResolvedValueOnce({
       ok: true,

@@ -41,12 +41,14 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [lastSearchedQuery, setLastSearchedQuery] = useState('');
   const dropdownRef = useRef(null);
 
   useEffect(function registerOutsideClickListener() {
     function handleClickOutside(event) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
         setResults([]);
+        setLastSearchedQuery('');
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
@@ -69,8 +71,13 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
           return;
         }
         setResults(filterUnselectedArtists(items || [], selectedArtists));
+        setLastSearchedQuery(trimmedQuery);
       } catch (err) {
         console.error('Failed to search custom artists:', err);
+        if (!cancelled) {
+          setResults([]);
+          setLastSearchedQuery(trimmedQuery);
+        }
       } finally {
         if (!cancelled) {
           setIsSearching(false);
@@ -90,6 +97,7 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
     if (!nextValue.trim()) {
       setResults([]);
       setIsSearching(false);
+      setLastSearchedQuery('');
     } else {
       setIsSearching(true);
     }
@@ -107,6 +115,7 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
     setQuery('');
     setResults([]);
     setIsSearching(false);
+    setLastSearchedQuery('');
   }
 
   function renderSelectedChip(artist) {
@@ -179,25 +188,25 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
 
   const isRosterFull = selectedArtists.length >= MAX_SEED_ARTISTS;
   const inputToneClass = isRosterFull
-    ? 'border-neutral-900 text-neutral-600 placeholder-neutral-700 cursor-not-allowed'
-    : 'border-neutral-850 focus:border-emerald-500 text-white placeholder-neutral-500';
+    ? 'border-white/[0.06] text-neutral-600 placeholder-neutral-600 cursor-not-allowed'
+    : 'border-white/10 focus:border-emerald-500 text-white placeholder-neutral-500';
   const counterToneClass = isRosterFull ? 'text-emerald-400' : 'text-neutral-500';
 
   return (
-    <div className="w-full space-y-5 animate-fadeIn">
+    <div className="w-full space-y-4 animate-fadeIn">
       <div className="space-y-1 text-left">
-        <h4 className="text-sm font-bold text-white uppercase tracking-wider">Custom Seed Artists</h4>
+        <h4 className="text-sm font-bold text-white tracking-tight">Build Your Custom Blend</h4>
         <p className="text-xs text-neutral-400 leading-relaxed">
-          Search and build a co-listening seed list of up to 5 artists. We will discover new recommendations matching this exact combination.
+          Pick up to 5 artists you like. We&apos;ll find unheard tracks shared with them across Spotify co-listening playlists.
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-2.5">
         {selectedArtists.map(renderSelectedChip)}
 
         {selectedArtists.length === 0 && (
-          <div className="w-full py-4 text-center border border-dashed border-neutral-800/80 rounded-2xl bg-neutral-950/20">
-            <span className="text-xs text-neutral-500 font-medium">No seed artists selected yet. Use the search bar below.</span>
+          <div className="w-full py-3.5 text-center border border-dashed border-white/10 rounded-xl bg-[#0b0c0e]/50">
+            <span className="text-xs text-neutral-500 font-medium">No artists picked yet — search below to add up to 5 seeds.</span>
           </div>
         )}
       </div>
@@ -205,13 +214,15 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
       <div className="relative w-full" ref={dropdownRef}>
         <div className="relative flex items-center">
           <input
+            id="custom-artist-search"
+            name="custom-artist-search"
             type="text"
             value={query}
             onChange={handleQueryChange}
             disabled={isRosterFull}
-            placeholder={isRosterFull ? 'Your roster is full (5/5) — remove an artist to swap' : 'Search Spotify catalog for artists... (e.g. MGMT)'}
+            placeholder={isRosterFull ? '5/5 artists picked — remove one to swap' : 'Search Spotify artists... (e.g. Tame Impala, MGMT)'}
             aria-label="Search Spotify artists"
-            className={`w-full py-3 px-4 pl-11 rounded-2xl text-sm font-medium bg-neutral-950 border focus:outline-none transition-all duration-300 ${inputToneClass}`}
+            className={`w-full py-2.5 px-4 pl-10 rounded-xl text-sm font-medium bg-[#0b0c0e] border focus:outline-none transition-all duration-200 ${inputToneClass}`}
           />
           <div className="absolute left-4 pointer-events-none select-none">
             <svg className={`w-4.5 h-4.5 ${isRosterFull ? 'text-neutral-700' : 'text-neutral-500'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -232,6 +243,15 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
         {results.length > 0 && (
           <div className="absolute left-0 right-0 mt-2 z-50 rounded-2xl bg-neutral-950/95 border border-neutral-800 shadow-2xl backdrop-blur-xl max-h-60 overflow-y-auto overflow-x-hidden p-1.5 animate-fadeIn">
             {results.map(renderResultOption)}
+          </div>
+        )}
+
+        {!isSearching && results.length === 0 && lastSearchedQuery && lastSearchedQuery === query.trim() && (
+          <div
+            role="status"
+            className="absolute left-0 right-0 mt-2 z-50 rounded-2xl bg-[#0f1115]/95 border border-white/10 shadow-2xl backdrop-blur-xl px-4 py-3 text-xs text-neutral-400 animate-fadeIn"
+          >
+            No matching Spotify artists found for &ldquo;{lastSearchedQuery}&rdquo;. Try another spelling.
           </div>
         )}
       </div>

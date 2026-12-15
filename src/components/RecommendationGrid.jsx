@@ -1,47 +1,82 @@
 import { useState } from 'react';
+import { TrackRow } from './TrackRow';
 import { RecommendationCard } from './RecommendationCard';
+import { BatchActionBar } from './BatchActionBar';
 
 const TIME_RANGE_OPTIONS = [
-  { id: 'short_term', label: 'Short Term' },
-  { id: 'medium_term', label: 'Medium Term' },
-  { id: 'long_term', label: 'Long Term' },
+  { id: 'short_term', label: 'Last 4 Weeks' },
+  { id: 'medium_term', label: 'Last 6 Months' },
+  { id: 'long_term', label: 'All Time' },
 ];
+
+function getPrimaryArtistName(track) {
+  if (track && Array.isArray(track.artists) && track.artists[0] && track.artists[0].name) {
+    return track.artists[0].name;
+  }
+  return '';
+}
 
 function compareTracksByTitle(firstTrack, secondTrack) {
   return (firstTrack.name ?? '').localeCompare(secondTrack.name ?? '');
+}
+
+function compareTracksByArtist(firstTrack, secondTrack) {
+  return getPrimaryArtistName(firstTrack).localeCompare(getPrimaryArtistName(secondTrack));
 }
 
 function compareTracksByMatchScore(firstTrack, secondTrack) {
   return (secondTrack._score ?? 0) - (firstTrack._score ?? 0);
 }
 
-function sortRecommendations(recommendations, sortBy) {
-  const sorted = [...recommendations];
-  if (sortBy === 'title') {
-    sorted.sort(compareTracksByTitle);
-  } else {
-    sorted.sort(compareTracksByMatchScore);
+function filterAndSortRecommendations(recommendations, filterQuery, sortBy) {
+  const cleanQuery = String(filterQuery || '').trim().toLowerCase();
+  const matched = [];
+
+  for (const track of recommendations) {
+    if (!cleanQuery) {
+      matched.push(track);
+      continue;
+    }
+    const title = String(track.name || '').toLowerCase();
+    const album = String((track.album && track.album.name) || '').toLowerCase();
+    let artistMatched = false;
+    if (Array.isArray(track.artists)) {
+      for (const artist of track.artists) {
+        if (String((artist && artist.name) || '').toLowerCase().includes(cleanQuery)) {
+          artistMatched = true;
+          break;
+        }
+      }
+    }
+    if (title.includes(cleanQuery) || album.includes(cleanQuery) || artistMatched) {
+      matched.push(track);
+    }
   }
-  return sorted;
+
+  if (sortBy === 'title') {
+    matched.sort(compareTracksByTitle);
+  } else if (sortBy === 'artist') {
+    matched.sort(compareTracksByArtist);
+  } else {
+    matched.sort(compareTracksByMatchScore);
+  }
+  return matched;
 }
 
 function renderSeedBadge(artist) {
   return (
     <span
       key={artist.id || artist.name}
-      className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+      className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
     >
       {artist.name}
     </span>
   );
 }
 
-function renderTrackCard(track) {
-  return <RecommendationCard key={track.id} track={track} />;
-}
-
 /**
- * Renders controls, playlist sync status/embed, warnings, and the responsive recommendation grid.
+ * Renders straightforward discovery controls, optional mix embed, search/sort/view
+ * toolbar, batch selection actions, and the recommendation List/Grid views.
  *
  * @param {object} props
  */
@@ -58,19 +93,119 @@ export function RecommendationGrid({
   exportedPlaylistId,
   isExporting,
   onExportPlaylist,
+  activePreviewTrackId,
+  isPreviewPlaying = false,
+  onPreviewTrack,
+  likedMap,
+  pendingLikeMap,
+  onToggleLike,
+  onLikeTracksBatch,
+  onOpenPlaylistPicker,
 }) {
   const [sortBy, setSortBy] = useState('match');
-  const sortedTracks = sortRecommendations(recommendations, sortBy);
+  const [viewMode, setViewMode] = useState('list');
+  const [filterQuery, setFilterQuery] = useState('');
+  const [showPlaylistEmbed, setShowPlaylistEmbed] = useState(false);
+  const [selectionState, setSelectionState] = useState({ batch: null, ids: [] });
+
+  const selectedIds = selectionState.batch === recommendations ? selectionState.ids : [];
+  const displayedTracks = filterAndSortRecommendations(recommendations, filterQuery, sortBy);
 
   function handleSortChange(event) {
     setSortBy(event.target.value);
   }
 
+  function handleFilterChange(event) {
+    setFilterQuery(event.target.value);
+  }
+
+  function handleClearFilter() {
+    setFilterQuery('');
+  }
+
+  function handleSelectListView() {
+    setViewMode('list');
+  }
+
+  function handleSelectGridView() {
+    setViewMode('grid');
+  }
+
+  function handleToggleEmbed() {
+    setShowPlaylistEmbed(function flipEmbedVisibility(previous) {
+      return !previous;
+    });
+  }
+
+  function handleToggleSelectTrack(trackId) {
+    setSelectionState(function toggleId(previous) {
+      const currentIds = previous.batch === recommendations ? previous.ids : [];
+      if (currentIds.includes(trackId)) {
+        const remaining = [];
+        for (const id of currentIds) {
+          if (id !== trackId) {
+            remaining.push(id);
+          }
+        }
+        return { batch: recommendations, ids: remaining };
+      }
+      return { batch: recommendations, ids: [...currentIds, trackId] };
+    });
+  }
+
+  function handleSelectAllVisible() {
+    const allIds = [];
+    for (const track of displayedTracks) {
+      if (track && track.id) {
+        allIds.push(track.id);
+      }
+    }
+    setSelectionState({ batch: recommendations, ids: allIds });
+  }
+
+  function handleClearSelection() {
+    setSelectionState({ batch: recommendations, ids: [] });
+  }
+
+  function getSelectedTracks() {
+    const picked = [];
+    for (const track of recommendations) {
+      if (track && selectedIds.includes(track.id)) {
+        picked.push(track);
+      }
+    }
+    return picked;
+  }
+
+  function handleLikeSelected() {
+    const picked = getSelectedTracks();
+    if (picked.length > 0) {
+      onLikeTracksBatch(picked);
+    }
+  }
+
+  function handleAddSelectedToPlaylist() {
+    const picked = getSelectedTracks();
+    if (picked.length > 0) {
+      onOpenPlaylistPicker(picked);
+    }
+  }
+
+  function handleSaveAllToPlaylist() {
+    if (displayedTracks.length > 0) {
+      onOpenPlaylistPicker(displayedTracks);
+    }
+  }
+
+  function handlePreviewFromList(track) {
+    onPreviewTrack(track, displayedTracks, 'Recommended');
+  }
+
   function renderTimeRangeButton(rangeOption) {
     const isActive = timeRange === rangeOption.id;
     const toneClass = isActive
-      ? 'bg-emerald-500 text-neutral-950 shadow font-bold'
-      : 'text-neutral-400 hover:text-white hover:bg-neutral-900';
+      ? 'bg-emerald-500 text-neutral-950 font-bold shadow-sm'
+      : 'text-neutral-400 hover:text-white hover:bg-white/[0.06]';
 
     function handleRangeClick() {
       onChangeTimeRange(rangeOption.id);
@@ -79,9 +214,10 @@ export function RecommendationGrid({
     return (
       <button
         key={rangeOption.id}
+        type="button"
         onClick={handleRangeClick}
         disabled={isPipelineRunning}
-        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all duration-200 cursor-pointer ${toneClass}`}
+        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 cursor-pointer ${toneClass}`}
         aria-label={`Set scope to ${rangeOption.label}`}
       >
         {rangeOption.label}
@@ -97,15 +233,18 @@ export function RecommendationGrid({
     return (
       <div
         key={index}
-        className="flex items-center justify-between gap-4 p-4 rounded-xl border border-yellow-500/20 bg-gradient-to-r from-yellow-950/20 to-neutral-900/40 backdrop-blur-md text-yellow-200/90 text-sm shadow-md animate-fadeIn"
+        className="flex items-center justify-between gap-4 px-4 py-3 rounded-xl border border-amber-500/25 bg-amber-950/20 text-amber-200/90 text-xs sm:text-sm animate-fadeIn"
       >
         <div className="flex items-center gap-2.5">
-          <span className="flex items-center justify-center w-5 h-5 rounded-full bg-yellow-500/10 border border-yellow-500/20 font-bold text-xs">i</span>
-          <p className="flex-1 leading-relaxed text-xs md:text-sm">{warningText}</p>
+          <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/15 border border-amber-500/30 font-bold text-xs shrink-0">
+            i
+          </span>
+          <p className="flex-1 leading-relaxed">{warningText}</p>
         </div>
         <button
+          type="button"
           onClick={handleDismissClick}
-          className="text-neutral-500 hover:text-white transition-colors duration-200 font-semibold cursor-pointer shrink-0"
+          className="text-neutral-400 hover:text-white transition-colors font-semibold cursor-pointer shrink-0"
           aria-label="Dismiss warning"
         >
           ✕
@@ -114,95 +253,230 @@ export function RecommendationGrid({
     );
   }
 
-  const syncButtonTone = isExporting
-    ? 'bg-emerald-600/40 border border-emerald-500/30 text-emerald-300 animate-pulse cursor-wait'
-    : 'bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.03] active:scale-[0.97]';
+  function renderTrackItem(track, index) {
+    const isActivePreview = activePreviewTrackId === track.id;
+    const isPlayingThis = isActivePreview && isPreviewPlaying;
+    const isLiked = Boolean(likedMap && likedMap[track.id]);
+    const isLikePending = Boolean(pendingLikeMap && pendingLikeMap[track.id]);
+    const isSelected = selectedIds.includes(track.id);
+
+    if (viewMode === 'grid') {
+      return (
+        <RecommendationCard
+          key={track.id}
+          track={track}
+          isActivePreview={isActivePreview}
+          isPlaying={isPlayingThis}
+          isLiked={isLiked}
+          isLikePending={isLikePending}
+          isSelected={isSelected}
+          onPreview={handlePreviewFromList}
+          onToggleLike={onToggleLike}
+          onOpenPlaylistPicker={onOpenPlaylistPicker}
+          onToggleSelect={handleToggleSelectTrack}
+        />
+      );
+    }
+
+    return (
+      <TrackRow
+        key={track.id}
+        track={track}
+        index={index}
+        isActivePreview={isActivePreview}
+        isPlaying={isPlayingThis}
+        isLiked={isLiked}
+        isLikePending={isLikePending}
+        isSelected={isSelected}
+        onPreview={handlePreviewFromList}
+        onToggleLike={onToggleLike}
+        onOpenPlaylistPicker={onOpenPlaylistPicker}
+        onToggleSelect={handleToggleSelectTrack}
+      />
+    );
+  }
+
+  const listBtnTone = viewMode === 'list'
+    ? 'bg-white/12 text-white'
+    : 'text-neutral-400 hover:text-white';
+  const gridBtnTone = viewMode === 'grid'
+    ? 'bg-white/12 text-white'
+    : 'text-neutral-400 hover:text-white';
 
   return (
-    <div className="w-full space-y-6">
-      <div className="flex flex-col md:flex-row items-center justify-between gap-4 p-4 rounded-xl bg-neutral-900/40 border border-neutral-800/80 backdrop-blur-md">
-        {mode === 'auto' ? (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Profile Scope:</span>
-            <div className="inline-flex rounded-lg p-0.5 bg-neutral-950 border border-neutral-800" role="group">
-              {TIME_RANGE_OPTIONS.map(renderTimeRangeButton)}
-            </div>
+    <div className="w-full space-y-5">
+      <section className="rounded-2xl bg-[#13161b] border border-white/[0.08] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-2">
+            {mode === 'auto' ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-xs font-semibold text-neutral-400">Listening window:</span>
+                <div className="inline-flex rounded-xl p-1 bg-[#0b0c0e] border border-white/10" role="group" aria-label="Listening window">
+                  {TIME_RANGE_OPTIONS.map(renderTimeRangeButton)}
+                </div>
+              </div>
+            ) : null}
+
+            {seedArtists.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-neutral-400">
+                  {mode === 'custom' ? 'Custom seeds:' : 'Inspired by:'}
+                </span>
+                {seedArtists.map(renderSeedBadge)}
+              </div>
+            )}
           </div>
-        ) : (
+
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Custom Seeds:</span>
-            {seedArtists.map(renderSeedBadge)}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-4 justify-center md:justify-end">
-          {exportedPlaylistId ? (
-            <div className="flex items-center gap-2">
-              <span className="px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider bg-neutral-850 text-emerald-400 border border-emerald-500/20 select-none flex items-center gap-1.5 shadow">
-                ✓ Synced
-              </span>
-              <a
-                href={`https://open.spotify.com/playlist/${exportedPlaylistId}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.03] active:scale-[0.97] transition-all flex items-center gap-1.5 shadow cursor-pointer font-sans"
-              >
-                <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                  <path d="M12 .007c-6.627 0-12 5.371-12 12s5.373 12 12 12 12-5.372 12-12-5.373-12-12-12zm5.49 17.31c-.22.359-.685.474-1.037.256-2.877-1.758-6.499-2.156-10.767-1.18-.41.093-.82-.162-.913-.573-.093-.41.162-.82.573-.913 4.67-1.066 8.65-.62 11.888 1.36.353.218.47.684.256 1.04zm1.464-3.264c-.276.45-.86.595-1.305.32-3.293-2.023-8.312-2.61-12.203-1.428-.506.153-1.04-.136-1.193-.642-.153-.507.137-1.04.643-1.193 4.453-1.352 10-1.7 13.8 1.054.444.272.593.856.318 1.306v-.017zm.126-3.395c-3.95-2.346-10.468-2.56-14.25-1.41-.606.184-1.25-.164-1.433-.772-.183-.607.165-1.251.772-1.434 4.34-1.317 11.53-1.07 16.08 1.63.547.324.726 1.03.4 1.578-.323.548-1.03.727-1.57.4z" />
-                </svg>
-                Open Playlist
-              </a>
-            </div>
-          ) : (
             <button
-              onClick={onExportPlaylist}
-              disabled={isExporting || isPipelineRunning}
-              className={`px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider transition-all duration-250 flex items-center gap-1.5 shadow cursor-pointer ${syncButtonTone}`}
+              type="button"
+              onClick={handleSaveAllToPlaylist}
+              disabled={displayedTracks.length === 0}
+              className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-neutral-950 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
             >
-              {isExporting ? (
-                <>
-                  <svg className="animate-spin h-3.5 w-3.5 text-emerald-300" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
-                  Syncing Playlist...
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-                    <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm5.545 14.422c-.198.324-.622.427-.946.229-2.584-1.58-5.837-1.938-9.667-1.063-.37.085-.73-.153-.815-.523-.085-.369.153-.73.522-.815 4.195-.96 7.785-.556 10.677 1.213.324.198.427.622.229.959zm1.303-2.718c-.249.405-.783.535-1.188.286-2.957-1.817-7.466-2.344-10.957-1.285-.454.137-.929-.118-1.066-.572-.138-.454.118-.93.572-1.067 3.992-1.211 8.956-.622 12.363 1.472.405.25.535.783.286 1.186zm.109-2.839c-.298.487-.93.649-1.417.352-3.447-2.048-9.13-2.235-12.449-1.229-.543.165-1.114-.143-1.279-.687-.165-.543.143-1.114.687-1.279 3.948-1.198 10.218-.979 14.205 1.388.488.298.65.93.353 1.417z" />
-                  </svg>
-                  Sync with My Co-Listening Mix
-                </>
-              )}
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              <span>Save All to Playlist</span>
             </button>
-          )}
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-neutral-400 font-semibold uppercase tracking-wider">Sort:</span>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isPipelineRunning}
+              className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              aria-label="Re-run recommendation engine"
+            >
+              <svg className={`w-3.5 h-3.5 ${isPipelineRunning ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 7.89M9 11l3-3m0 0l3 3m-3-3v12" />
+              </svg>
+              <span>Refresh Mix</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-white/[0.07] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            {exportedPlaylistId ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/12 text-emerald-400 border border-emerald-500/25 font-semibold">
+                  ✓ Synced
+                </span>
+                <span className="text-neutral-400">
+                  Auto-saved to <strong className="text-neutral-200">My Co-Listening Mix</strong>
+                </span>
+                <a
+                  href={`https://open.spotify.com/playlist/${exportedPlaylistId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 hover:text-emerald-300 font-semibold underline underline-offset-2"
+                >
+                  Open Playlist
+                </a>
+                <button
+                  type="button"
+                  onClick={handleToggleEmbed}
+                  className="text-neutral-400 hover:text-white font-semibold px-2 py-0.5 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 transition-colors cursor-pointer"
+                >
+                  {showPlaylistEmbed ? 'Hide Mix Player' : 'Show Mix Player'}
+                </button>
+              </>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onExportPlaylist}
+                  disabled={isExporting || isPipelineRunning}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] hover:bg-white/12 border border-white/10 text-neutral-200 font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isExporting ? (
+                    <>
+                      <span className="w-3 h-3 border-2 border-emerald-400/30 border-t-emerald-400 rounded-full animate-spin"></span>
+                      <span>Syncing My Co-Listening Mix...</span>
+                    </>
+                  ) : (
+                    <span>Sync to My Co-Listening Mix</span>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 sm:flex-initial">
+              <input
+                id="filter-recommendations"
+                name="filter-recommendations"
+                type="text"
+                value={filterQuery}
+                onChange={handleFilterChange}
+                placeholder="Filter tracks or artists..."
+                aria-label="Filter recommendations"
+                className="w-full sm:w-48 py-1.5 pl-8 pr-7 rounded-xl bg-[#0b0c0e] border border-white/10 focus:border-emerald-500 text-xs text-white placeholder-neutral-500 focus:outline-none"
+              />
+              <svg
+                className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                strokeWidth="2"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              {filterQuery && (
+                <button
+                  type="button"
+                  onClick={handleClearFilter}
+                  aria-label="Clear track filter"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-white text-[10px] cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
             <select
+              id="sort-recommendations"
+              name="sort-recommendations"
               value={sortBy}
               onChange={handleSortChange}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-neutral-950 text-neutral-200 border border-neutral-800 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-[#0b0c0e] text-neutral-200 border border-white/10 focus:outline-none focus:border-emerald-500 cursor-pointer"
               aria-label="Sort recommendations by"
             >
-              <option value="match">Match Score</option>
-              <option value="title">Title (A–Z)</option>
+              <option value="match">Sort: Best Match</option>
+              <option value="title">Sort: Title (A–Z)</option>
+              <option value="artist">Sort: Artist (A–Z)</option>
             </select>
-          </div>
 
-          <button
-            onClick={onRefresh}
-            disabled={isPipelineRunning}
-            className="p-2 rounded-lg bg-neutral-850 hover:bg-neutral-750 text-neutral-300 hover:text-white border border-neutral-750 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            aria-label="Re-run recommendation engine"
-          >
-            <svg className={`w-4 h-4 ${isPipelineRunning ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 7.89M9 11l3-3m0 0l3 3m-3-3v12" />
-            </svg>
-          </button>
+            <div className="inline-flex rounded-xl p-0.5 bg-[#0b0c0e] border border-white/10" role="group" aria-label="View layout">
+              <button
+                type="button"
+                onClick={handleSelectListView}
+                aria-pressed={viewMode === 'list'}
+                aria-label="List view"
+                title="List view"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${listBtnTone}`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectGridView}
+                aria-pressed={viewMode === 'grid'}
+                aria-label="Grid view"
+                title="Grid view"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${gridBtnTone}`}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 5h6v6H4V5zm10 0h6v6h-6V5zM4 15h6v6H4v-6zm10 0h6v6h-6v-6z" />
+                </svg>
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
 
       {warnings && warnings.length > 0 && (
         <div className="space-y-2">
@@ -210,12 +484,12 @@ export function RecommendationGrid({
         </div>
       )}
 
-      {exportedPlaylistId && (
-        <div className="w-full rounded-2xl overflow-hidden bg-neutral-950 border border-neutral-800 shadow-xl p-0.5 animate-fadeIn">
+      {exportedPlaylistId && showPlaylistEmbed && (
+        <div className="w-full rounded-2xl overflow-hidden bg-[#13161b] border border-white/10 shadow-xl animate-fadeIn">
           <iframe
             src={`https://open.spotify.com/embed/playlist/${exportedPlaylistId}?utm_source=generator&theme=0`}
             width="100%"
-            height="380"
+            height="352"
             frameBorder="0"
             allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
             loading="lazy"
@@ -225,9 +499,36 @@ export function RecommendationGrid({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {sortedTracks.map(renderTrackCard)}
-      </div>
+      <BatchActionBar
+        selectedCount={selectedIds.length}
+        totalCount={displayedTracks.length}
+        onSelectAll={handleSelectAllVisible}
+        onClearSelection={handleClearSelection}
+        onLikeSelected={handleLikeSelected}
+        onAddSelectedToPlaylist={handleAddSelectedToPlaylist}
+      />
+
+      {displayedTracks.length === 0 ? (
+        <div className="rounded-2xl bg-[#13161b] border border-white/[0.08] py-12 px-6 text-center space-y-2">
+          <p className="text-sm font-bold text-white">No tracks match &ldquo;{filterQuery}&rdquo;</p>
+          <p className="text-xs text-neutral-400">Try clearing the filter to view all {recommendations.length} recommendations.</p>
+          <button
+            type="button"
+            onClick={handleClearFilter}
+            className="mt-2 px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+          >
+            Clear Filter
+          </button>
+        </div>
+      ) : viewMode === 'grid' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {displayedTracks.map(renderTrackItem)}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {displayedTracks.map(renderTrackItem)}
+        </div>
+      )}
     </div>
   );
 }

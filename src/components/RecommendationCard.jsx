@@ -1,105 +1,214 @@
-import { useState } from 'react';
+function getArtistsText(track) {
+  if (!track || !Array.isArray(track.artists) || track.artists.length === 0) {
+    return 'Unknown Artist';
+  }
+  const names = [];
+  for (const artist of track.artists) {
+    if (artist && artist.name) {
+      names.push(artist.name);
+    }
+  }
+  return names.length > 0 ? names.join(', ') : 'Unknown Artist';
+}
+
+function getCardArtwork(track) {
+  const images = track && track.album && Array.isArray(track.album.images) ? track.album.images : [];
+  if (images[0] && images[0].url) {
+    return images[0].url;
+  }
+  return null;
+}
 
 /**
- * Displays a single recommended Spotify track card with on-demand Spotify embed playback.
+ * Displays a redesigned recommended track card for Grid View with crisp artwork,
+ * docked preview playback on artwork or title click, Liked Songs toggle, and playlist picker.
  *
- * @param {{ track: object }} props
+ * @param {{
+ *   track: object,
+ *   isActivePreview: boolean,
+ *   isLiked: boolean,
+ *   isLikePending: boolean,
+ *   isSelected: boolean,
+ *   onPreview: Function,
+ *   onToggleLike: Function,
+ *   onOpenPlaylistPicker: Function,
+ *   onToggleSelect: Function,
+ * }} props
  */
-export function RecommendationCard({ track }) {
-  const [isPlaying, setIsPlaying] = useState(false);
-
+export function RecommendationCard({
+  track,
+  isActivePreview,
+  isPlaying = false,
+  isLiked,
+  isLikePending,
+  isSelected,
+  onPreview,
+  onToggleLike,
+  onOpenPlaylistPicker,
+  onToggleSelect,
+}) {
   const matchPercent = Math.round((track._score ?? 0) * 100);
-  const artistName = (track.artists && track.artists[0] && track.artists[0].name) || 'Unknown Artist';
+  const artistName = getArtistsText(track);
   const trackName = track.name || 'Unknown Track';
-  const albumArt = track.album && track.album.images && track.album.images[0] ? track.album.images[0].url : null;
+  const albumArt = getCardArtwork(track);
   const albumName = (track.album && track.album.name) || '';
+  const spotifyUrl = track.external_urls && track.external_urls.spotify ? track.external_urls.spotify : null;
 
-  function handleOpenPreview() {
-    setIsPlaying(true);
+  function handlePreviewClick() {
+    onPreview(track);
   }
 
-  function handleClosePreview() {
-    setIsPlaying(false);
+  function handleLikeClick() {
+    onToggleLike(track);
   }
+
+  function handlePlaylistClick() {
+    onOpenPlaylistPicker([track]);
+  }
+
+  function handleSelectChange() {
+    onToggleSelect(track.id);
+  }
+
+  const cardTone = isActivePreview
+    ? 'bg-emerald-500/[0.08] border-emerald-500/45 shadow-emerald-500/10'
+    : 'bg-[#14171c] border-white/[0.08] hover:border-white/20 hover:bg-[#191d24]';
+
+  const heartTone = isLiked
+    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400 hover:bg-emerald-500/25'
+    : 'bg-white/[0.04] border-white/10 text-neutral-300 hover:text-white hover:border-white/25';
 
   return (
-    <div className="group relative flex flex-col justify-between rounded-xl bg-neutral-900/60 backdrop-blur-md border border-neutral-800 p-4 transition-all duration-300 hover:border-neutral-700 hover:bg-neutral-850 hover:-translate-y-1 shadow-lg hover:shadow-2xl">
-      <div className="relative w-full rounded-lg overflow-hidden bg-neutral-950 border border-neutral-850 aspect-video md:h-28 flex items-center justify-center">
-        {isPlaying ? (
-          <div className="relative w-full h-full">
-            <iframe
-              src={`https://open.spotify.com/embed/track/${track.id}?utm_source=generator&theme=0`}
-              width="100%"
-              height="80"
-              frameBorder="0"
-              allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-              title={`${trackName} by ${artistName}`}
-              className="block h-full w-full"
-            />
-            <button
-              type="button"
-              onClick={handleClosePreview}
-              className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/75 hover:bg-black text-neutral-300 hover:text-white flex items-center justify-center text-[10px] font-bold transition-colors cursor-pointer z-20"
-              aria-label={`Close preview for ${trackName}`}
-            >
-              ✕
-            </button>
-          </div>
-        ) : (
+    <article
+      className={`group relative flex flex-col justify-between rounded-2xl border p-3.5 transition-all duration-200 shadow-lg hover:shadow-xl ${cardTone}`}
+    >
+      <div className="space-y-3">
+        <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-neutral-900 border border-white/10">
           <button
             type="button"
-            onClick={handleOpenPreview}
-            className="relative w-full h-full group/art flex items-center justify-center overflow-hidden bg-neutral-900 cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-            aria-label={`Play preview for ${trackName}`}
+            onClick={handlePreviewClick}
+            aria-label={isPlaying ? `Pause preview for ${trackName}` : `Play preview for ${trackName}`}
+            className="relative w-full h-full block cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
             {albumArt ? (
               <img
                 src={albumArt}
-                alt={albumName}
-                className="absolute inset-0 w-full h-full object-cover opacity-30 group-hover/art:scale-105 transition-transform duration-500"
+                alt={albumName || trackName}
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                 loading="lazy"
               />
             ) : (
-              <div className="absolute inset-0 flex items-center justify-center text-4xl opacity-20">🎵</div>
+              <div className="w-full h-full flex items-center justify-center text-4xl text-neutral-600 bg-neutral-900">
+                ♫
+              </div>
             )}
 
-            <div className="absolute left-4 right-16 text-left min-w-0 pointer-events-none select-none">
-              <h4 className="font-bold text-sm text-white truncate leading-snug mb-0.5">{trackName}</h4>
-              <p className="text-xs text-neutral-400 truncate font-medium">{artistName}</p>
-            </div>
+            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent opacity-80 group-hover:opacity-95 transition-opacity"></div>
 
-            <span className="absolute right-4 w-11 h-11 rounded-full bg-emerald-500 group-hover/art:bg-emerald-400 text-neutral-950 flex items-center justify-center shadow-lg group-hover/art:scale-[1.08] transition-all z-10">
-              <svg className="w-5 h-5 fill-current ml-0.5" viewBox="0 0 24 24">
-                <path d="M8 5v14l11-7z" />
-              </svg>
+            <span className="absolute bottom-3 right-3 w-11 h-11 rounded-full bg-emerald-500 hover:bg-emerald-400 text-neutral-950 flex items-center justify-center shadow-xl transition-transform group-hover:scale-105">
+              {isPlaying ? (
+                <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
+                  <path d="M6 5h4v14H6zm8 0h4v14h-4z" />
+                </svg>
+              ) : (
+                <svg className="w-5 h-5 fill-current ml-0.5" viewBox="0 0 24 24">
+                  <path d="M8 5v14l11-7z" />
+                </svg>
+              )}
             </span>
           </button>
-        )}
-      </div>
 
-      <div className="mt-3 flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <label
+            className="absolute top-2.5 left-2.5 w-7 h-7 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
+            title="Select for batch save"
+          >
+            <input
+              id={`select-card-track-${track.id}`}
+              name={`select-card-track-${track.id}`}
+              type="checkbox"
+              checked={isSelected}
+              onChange={handleSelectChange}
+              aria-label={`Select ${trackName}`}
+              className="w-3.5 h-3.5 accent-emerald-500 cursor-pointer"
+            />
+          </label>
+
+          <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-black/75 backdrop-blur-md text-emerald-400 border border-emerald-500/30 pointer-events-none">
             {matchPercent}% match
           </span>
         </div>
 
-        {track.external_urls && track.external_urls.spotify && (
+        <div className="min-w-0 space-y-0.5 px-0.5">
+          <button
+            type="button"
+            onClick={handlePreviewClick}
+            className="block w-full text-left cursor-pointer focus:outline-none focus-visible:underline"
+          >
+            <h4
+              className={`font-bold text-sm truncate leading-snug transition-colors ${
+                isActivePreview ? 'text-emerald-400' : 'text-white group-hover:text-emerald-300'
+              }`}
+            >
+              {trackName}
+            </h4>
+          </button>
+          <p className="text-xs text-neutral-300 truncate font-medium">{artistName}</p>
+          {albumName && (
+            <p className="text-[11px] text-neutral-500 truncate">{albumName}</p>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3.5 pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleLikeClick}
+            disabled={isLikePending}
+            aria-pressed={isLiked}
+            aria-label={isLiked ? `Remove ${trackName} from Liked Songs` : `Save ${trackName} to Liked Songs`}
+            title={isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs'}
+            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50 ${heartTone}`}
+          >
+            <svg
+              className={`w-3.5 h-3.5 ${isLiked ? 'fill-emerald-400 stroke-emerald-400 animate-heartPop' : 'fill-none stroke-current'}`}
+              viewBox="0 0 24 24"
+              strokeWidth="2"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z" />
+            </svg>
+            <span>{isLiked ? 'Liked' : 'Like'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePlaylistClick}
+            aria-label={`Add ${trackName} to a playlist`}
+            title="Add to playlist"
+            className="h-8 px-2.5 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 hover:border-white/25 text-xs font-semibold text-neutral-200 hover:text-white flex items-center gap-1 transition-all cursor-pointer"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+            </svg>
+            <span>Playlist</span>
+          </button>
+        </div>
+
+        {spotifyUrl && (
           <a
-            href={track.external_urls.spotify}
+            href={spotifyUrl}
             target="_blank"
             rel="noopener noreferrer"
             aria-label={`Open ${trackName} on Spotify`}
-            className="text-xs text-neutral-400 hover:text-white transition-colors duration-200 flex items-center gap-1 font-semibold cursor-pointer"
+            title="Open in Spotify"
+            className="w-8 h-8 rounded-lg bg-white/[0.04] hover:bg-white/10 border border-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors shrink-0"
           >
-            <span>Open App</span>
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
             </svg>
           </a>
         )}
       </div>
-    </div>
+    </article>
   );
 }

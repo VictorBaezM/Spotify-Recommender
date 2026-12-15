@@ -12,6 +12,9 @@ import {
   addTracksToPlaylist,
   getUserPlaylists,
   replacePlaylistTracks,
+  checkLibraryContains,
+  saveTracksToLibrary,
+  removeTracksFromLibrary,
   getLastSpotifyError,
   AUTH_EXPIRED_EVENT,
   clearCache,
@@ -360,6 +363,46 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
     expect(fetch).toHaveBeenCalledWith(
       'https://api.spotify.com/v1/playlists/pl-abc/items?limit=40',
       expect.any(Object)
+    );
+  });
+
+  it('checks saved library membership via Spotify 2026 GET /me/library/contains', async () => {
+    fetch.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => [true, false],
+    });
+
+    const result = await checkLibraryContains(['spotify:track:t1', 'spotify:track:t2'], tokenRef);
+    expect(result).toEqual({
+      'spotify:track:t1': true,
+      'spotify:track:t2': false,
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      'https://api.spotify.com/v1/me/library/contains?uris=spotify%3Atrack%3At1%2Cspotify%3Atrack%3At2',
+      expect.any(Object)
+    );
+  });
+
+  it('saves and removes Liked Songs via Spotify 2026 PUT and DELETE /me/library', async () => {
+    fetch
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({}) })
+      .mockResolvedValueOnce({ status: 204, ok: true });
+
+    const saved = await saveTracksToLibrary(['spotify:track:t1'], tokenRef);
+    expect(saved).toEqual({ success: true });
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      'https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3At1',
+      expect.objectContaining({ method: 'PUT' })
+    );
+
+    const removed = await removeTracksFromLibrary(['spotify:track:t1'], tokenRef);
+    expect(removed).toEqual({ success: true });
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      'https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3At1',
+      expect.objectContaining({ method: 'DELETE' })
     );
   });
 });

@@ -620,3 +620,119 @@ export async function replacePlaylistTracks(playlistId, trackUris, tokenRef) {
     body: JSON.stringify({ uris: trackUris }),
   });
 }
+
+const MAX_LIBRARY_BATCH_SIZE = 40;
+
+function normalizeSpotifyUris(uris) {
+  const cleaned = [];
+  const seen = new Set();
+  if (!Array.isArray(uris)) {
+    return cleaned;
+  }
+  for (const uri of uris) {
+    const trimmed = String(uri || '').trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned;
+}
+
+function invalidateSavedTracksCache() {
+  deleteCachedValue('saved_tracks_1');
+  deleteCachedValue('saved_tracks_4');
+}
+
+/**
+ * Checks whether the given Spotify URIs are saved in the authenticated user's library
+ * via the Spotify 2026 `GET /me/library/contains` endpoint (batched in chunks of 40).
+ *
+ * @param {Array<string>} uris - Spotify track URIs (e.g. `spotify:track:<id>`).
+ * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
+ * @returns {Promise<Record<string, boolean>|null>} Map of URI to saved boolean, or null on failure.
+ */
+export async function checkLibraryContains(uris, tokenRef) {
+  const normalized = normalizeSpotifyUris(uris);
+  if (normalized.length === 0) {
+    return {};
+  }
+
+  const membership = {};
+  for (let startIndex = 0; startIndex < normalized.length; startIndex += MAX_LIBRARY_BATCH_SIZE) {
+    const batch = normalized.slice(startIndex, startIndex + MAX_LIBRARY_BATCH_SIZE);
+    const encodedUris = encodeURIComponent(batch.join(','));
+    const data = await spotifyFetch(`/me/library/contains?uris=${encodedUris}`, tokenRef);
+    if (!Array.isArray(data)) {
+      return null;
+    }
+    for (let itemIndex = 0; itemIndex < batch.length; itemIndex += 1) {
+      membership[batch[itemIndex]] = Boolean(data[itemIndex]);
+    }
+  }
+  return membership;
+}
+
+/**
+ * Saves one or more Spotify URIs to the authenticated user's library (Liked Songs)
+ * via the Spotify 2026 `PUT /me/library` endpoint.
+ *
+ * @param {Array<string>} uris - Spotify track URIs to save.
+ * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
+ * @returns {Promise<{ success: boolean }|null>}
+ */
+export async function saveTracksToLibrary(uris, tokenRef) {
+  const normalized = normalizeSpotifyUris(uris);
+  if (normalized.length === 0) {
+    return { success: true };
+  }
+
+  const log = resolveLogger(tokenRef);
+  log(`[Spotify API] Saving ${normalized.length} item(s) to Liked Songs...`);
+
+  for (let startIndex = 0; startIndex < normalized.length; startIndex += MAX_LIBRARY_BATCH_SIZE) {
+    const batch = normalized.slice(startIndex, startIndex + MAX_LIBRARY_BATCH_SIZE);
+    const encodedUris = encodeURIComponent(batch.join(','));
+    const result = await spotifyFetch(`/me/library?uris=${encodedUris}`, tokenRef, {
+      method: 'PUT',
+    });
+    if (!result) {
+      return null;
+    }
+  }
+
+  invalidateSavedTracksCache();
+  return { success: true };
+}
+
+/**
+ * Removes one or more Spotify URIs from the authenticated user's library (Liked Songs)
+ * via the Spotify 2026 `DELETE /me/library` endpoint.
+ *
+ * @param {Array<string>} uris - Spotify track URIs to remove.
+ * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
+ * @returns {Promise<{ success: boolean }|null>}
+ */
+export async function removeTracksFromLibrary(uris, tokenRef) {
+  const normalized = normalizeSpotifyUris(uris);
+  if (normalized.length === 0) {
+    return { success: true };
+  }
+
+  const log = resolveLogger(tokenRef);
+  log(`[Spotify API] Removing ${normalized.length} item(s) from Liked Songs...`);
+
+  for (let startIndex = 0; startIndex < normalized.length; startIndex += MAX_LIBRARY_BATCH_SIZE) {
+    const batch = normalized.slice(startIndex, startIndex + MAX_LIBRARY_BATCH_SIZE);
+    const encodedUris = encodeURIComponent(batch.join(','));
+    const result = await spotifyFetch(`/me/library?uris=${encodedUris}`, tokenRef, {
+      method: 'DELETE',
+    });
+    if (!result) {
+      return null;
+    }
+  }
+
+  invalidateSavedTracksCache();
+  return { success: true };
+}

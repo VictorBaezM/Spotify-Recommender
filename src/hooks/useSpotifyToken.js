@@ -12,6 +12,7 @@ function stripOAuthParamsFromUrl() {
   url.searchParams.delete('code');
   url.searchParams.delete('state');
   url.searchParams.delete('error');
+  url.searchParams.delete('ubi');
   window.history.replaceState({}, document.title, url.pathname + url.search);
 }
 
@@ -39,6 +40,9 @@ export function useSpotifyToken() {
       try {
         const stored = getStoredToken();
         if (stored) {
+          if (code || oauthError) {
+            stripOAuthParamsFromUrl();
+          }
           if (!active) {
             return;
           }

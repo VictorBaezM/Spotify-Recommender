@@ -1,15 +1,15 @@
 const FEATURE_HIGHLIGHTS = [
   {
-    title: 'Co-Listening Engine',
-    desc: 'Analyzes verified Spotify co-listening playlists to discover artists closely connected to your favorites.',
+    title: 'Instant Track Previews',
+    desc: 'Audition every recommended song cleanly in a unified bottom player with next/previous controls.',
   },
   {
-    title: '100% Client-Side',
-    desc: 'No database, no AI, and no background storage. Your credentials and history remain strictly in your browser.',
+    title: 'One-Click Liked Songs & Playlists',
+    desc: 'Heart tracks straight to your Liked Songs or add single songs and custom picks to any Spotify playlist.',
   },
   {
-    title: 'Fresh Music Only',
-    desc: "Analyzes your top tracks, recently played list, and library to filter out everything you've already heard.",
+    title: '100% Client-Side & Unheard Only',
+    desc: 'Filters out your top, recent, and saved tracks using only your browser session—no server storage.',
   },
 ];
 
