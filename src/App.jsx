@@ -1,10 +1,9 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { preloadSpotifyIframeApi } from './api/spotifyEmbedApi';
 import { useSpotifyToken } from './hooks/useSpotifyToken';
 import { usePipeline } from './hooks/usePipeline';
 import { useRateLimitCooldown } from './hooks/useRateLimitCooldown';
 import { usePlaylistSync } from './hooks/usePlaylistSync';
-import { useInstantFavorites } from './hooks/useInstantFavorites';
 import { useToasts } from './hooks/useToasts';
 import { useLikedTracks } from './hooks/useLikedTracks';
 import { useUserPlaylists } from './hooks/useUserPlaylists';
@@ -12,11 +11,12 @@ import { LoginScreen } from './components/LoginScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { RecommendationGrid } from './components/RecommendationGrid';
 import { ErrorBanner } from './components/ErrorBanner';
-import { InstantFavorites } from './components/InstantFavorites';
 import { CustomArtistSelector } from './components/CustomArtistSelector';
+import { AutoProfilePanel } from './components/AutoProfilePanel';
 import { PreviewPlayerBar } from './components/PreviewPlayerBar';
 import { PlaylistPickerModal } from './components/PlaylistPickerModal';
 import { ToastContainer } from './components/ToastContainer';
+import { AppSidebar } from './components/AppSidebar';
 
 function formatCooldownText(seconds) {
   const minutes = Math.floor(seconds / 60);
@@ -69,9 +69,9 @@ function findTrackIndexInQueue(queue, trackId) {
 }
 
 /**
- * Root application component coordinating Spotify authentication, Auto Profile vs. Custom Blend
- * discovery, unified docked preview playback, one-click Liked Songs, playlist picker curation,
- * and Heavy Rotation companion listening.
+ * Root application shell coordinating Spotify authentication, persistent left sidebar
+ * navigation (Auto Profile & Custom Blend), manual recommendation triggers,
+ * custom native bottom preview player, one-click Liked Songs, and Playlist Picker.
  */
 function App() {
   const { token, tokenRef, loading: tokenLoading, error: tokenError, login, logout } = useSpotifyToken();
@@ -94,12 +94,7 @@ function App() {
     recommendations,
     seedArtists
   );
-  const { tracks: instantTracks, loading: instantLoading } = useInstantFavorites(token, tokenRef);
   const { toasts, addToast, dismissToast } = useToasts();
-
-  const allDisplayedTracks = useMemo(function combineDisplayedTracks() {
-    return [...recommendations, ...instantTracks];
-  }, [recommendations, instantTracks]);
 
   const {
     likedMap,
@@ -107,7 +102,7 @@ function App() {
     needsScopeUpgrade,
     toggleLike,
     likeTracksBatch,
-  } = useLikedTracks(token, tokenRef, allDisplayedTracks, addToast, login);
+  } = useLikedTracks(token, tokenRef, recommendations, addToast, login);
 
   const {
     playlists: userPlaylists,
@@ -121,10 +116,12 @@ function App() {
   } = useUserPlaylists(token, tokenRef, addToast);
 
   const [timeRange, setTimeRange] = useState('medium_term');
-  const [mode, setMode] = useState('auto');
+  const [loadedTimeRange, setLoadedTimeRange] = useState('medium_term');
+  const [loadedMode, setLoadedMode] = useState('auto');
+  const [activeView, setActiveView] = useState('auto');
   const [customArtists, setCustomArtists] = useState([]);
   const [dismissedWarnings, setDismissedWarnings] = useState([]);
-  const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [previewState, setPreviewState] = useState({
     track: null,
@@ -135,37 +132,46 @@ function App() {
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
   const [playlistPickerTracks, setPlaylistPickerTracks] = useState([]);
 
+  const initializedTokenRef = useRef(null);
+
   useEffect(function preloadEmbedApiWhenLoggedIn() {
     if (token) {
       preloadSpotifyIframeApi();
     }
   }, [token]);
 
-  useEffect(function runAutoPipeline() {
-    if (token && mode === 'auto') {
-      run(timeRange);
+  // Run Auto Profile once on initial login only; subsequent runs are triggered manually by the user.
+  useEffect(function runInitialAutoProfileOnce() {
+    if (!token) {
+      initializedTokenRef.current = null;
+      return undefined;
     }
-    return function cancelActivePipeline() {
+    if (initializedTokenRef.current === token.access_token) {
+      return undefined;
+    }
+    initializedTokenRef.current = token.access_token;
+    run('medium_term');
+    return function cancelInitialPipelineOnUnmount() {
       abort();
     };
-  }, [token, timeRange, mode, run, abort]);
+  }, [token, run, abort]);
 
-  useEffect(function registerEscapeToCloseFavoritesDrawer() {
-    if (!favoritesOpen || playlistPickerTracks.length > 0) {
+  useEffect(function registerEscapeForMobileMenu() {
+    if (!mobileMenuOpen || playlistPickerTracks.length > 0) {
       return undefined;
     }
 
-    function handleDrawerKeyDown(event) {
+    function handleMenuKeyDown(event) {
       if (event.key === 'Escape') {
-        setFavoritesOpen(false);
+        setMobileMenuOpen(false);
       }
     }
 
-    window.addEventListener('keydown', handleDrawerKeyDown);
-    return function unregisterDrawerEscape() {
-      window.removeEventListener('keydown', handleDrawerKeyDown);
+    window.addEventListener('keydown', handleMenuKeyDown);
+    return function unregisterMenuEscape() {
+      window.removeEventListener('keydown', handleMenuKeyDown);
     };
-  }, [favoritesOpen, playlistPickerTracks.length]);
+  }, [mobileMenuOpen, playlistPickerTracks.length]);
 
   function handleAddCustomArtist(artist) {
     setCustomArtists(function addIfNew(previous) {
@@ -202,44 +208,51 @@ function App() {
     });
   }
 
-  function handleRetry() {
+  function handleRunAutoProfile() {
     setDismissedWarnings([]);
-    const seeds = mode === 'custom' ? customArtists : null;
-    run(timeRange, seeds);
+    setLoadedMode('auto');
+    setLoadedTimeRange(timeRange);
+    run(timeRange, null);
   }
 
-  function handleChangeTimeRange(nextRange) {
-    setDismissedWarnings([]);
-    setTimeRange(nextRange);
-  }
-
-  function handleSwitchMode(nextMode) {
-    if (nextMode === mode) {
+  function handleRunCustomBlend() {
+    if (customArtists.length === 0) {
       return;
     }
     setDismissedWarnings([]);
-    if (nextMode === 'custom') {
+    setLoadedMode('custom');
+    run(timeRange, customArtists);
+  }
+
+  function handleRefreshCurrentMix() {
+    if (activeView === 'custom' && customArtists.length > 0) {
+      handleRunCustomBlend();
+    } else {
+      handleRunAutoProfile();
+    }
+  }
+
+  function handleChangeTimeRange(nextRange) {
+    setTimeRange(nextRange);
+  }
+
+  function handleSelectView(nextView) {
+    if (nextView === activeView) {
+      return;
+    }
+    setDismissedWarnings([]);
+    if (nextView === 'custom' && step >= 0) {
       abort();
     }
-    setMode(nextMode);
+    setActiveView(nextView);
   }
 
-  function handleSelectAutoMode() {
-    handleSwitchMode('auto');
+  function handleOpenMobileMenu() {
+    setMobileMenuOpen(true);
   }
 
-  function handleSelectCustomMode() {
-    handleSwitchMode('custom');
-  }
-
-  function handleToggleFavoritesDrawer() {
-    setFavoritesOpen(function flipDrawer(previous) {
-      return !previous;
-    });
-  }
-
-  function handleCloseFavoritesDrawer() {
-    setFavoritesOpen(false);
+  function handleCloseMobileMenu() {
+    setMobileMenuOpen(false);
   }
 
   const handlePreviewTrack = useCallback(function openTrackInDockedPlayer(track, queue) {
@@ -327,129 +340,108 @@ function App() {
 
   const isPipelineRunning = step >= 0;
   const visibleWarnings = getVisibleWarnings(warnings, syncError, dismissedWarnings);
-  const autoButtonClass = mode === 'auto'
-    ? 'bg-emerald-500 text-neutral-950 shadow-sm'
-    : 'text-neutral-400 hover:text-white';
-  const customButtonClass = mode === 'custom'
-    ? 'bg-emerald-500 text-neutral-950 shadow-sm'
-    : 'text-neutral-400 hover:text-white';
-
   const activePreviewTrack = previewState.track;
   const activePreviewTrackId = activePreviewTrack ? activePreviewTrack.id : null;
   const previewQueueIndex = findTrackIndexInQueue(previewState.queue, activePreviewTrackId);
-  const mainBottomPadding = activePreviewTrack ? 'pb-40 lg:pb-32' : 'pb-12';
+  const mainBottomPadding = activePreviewTrack ? 'pb-36 md:pb-28' : 'pb-12';
 
   return (
-    <div className="min-h-screen text-gray-200 flex flex-col">
-      <header className="sticky top-0 z-30 bg-[#0b0c0e]/85 backdrop-blur-xl border-b border-white/[0.07] py-3.5 px-4 sm:px-6 lg:px-10">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-full bg-emerald-500 text-neutral-950 font-extrabold text-base flex items-center justify-center shadow-md shadow-emerald-500/20">
-              ♫
-            </span>
-            <span className="text-base sm:text-lg font-extrabold text-white tracking-tight">
-              Spotify Recommender
-            </span>
-          </div>
+    <div className="min-h-screen text-gray-200 flex flex-col lg:flex-row">
+      <AppSidebar
+        activeView={activeView}
+        onSelectView={handleSelectView}
+        isPipelineRunning={isPipelineRunning}
+        hasRecommendations={recommendations.length > 0}
+        exportedPlaylistId={exportedPlaylistId}
+        isExporting={isExporting}
+        onExportPlaylist={syncNow}
+        onLogout={logout}
+        hasDockedPlayer={Boolean(activePreviewTrack)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={handleCloseMobileMenu}
+      />
 
-          <div className="inline-flex rounded-xl p-1 bg-[#14171c] border border-white/10" role="group" aria-label="Discovery Mode">
-            <button
-              type="button"
-              onClick={handleSelectAutoMode}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${autoButtonClass}`}
-            >
-              Auto Profile
-            </button>
-            <button
-              type="button"
-              onClick={handleSelectCustomMode}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${customButtonClass}`}
-            >
-              Custom Blend
-            </button>
-          </div>
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="lg:hidden sticky top-0 z-30 bg-[#0b0c0e]/90 backdrop-blur-xl border-b border-white/[0.07] px-4 py-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleOpenMobileMenu}
+            aria-label="Open navigation menu"
+            className="w-9 h-9 rounded-full bg-white/[0.06] hover:bg-white/12 text-neutral-200 flex items-center justify-center cursor-pointer"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleToggleFavoritesDrawer}
-              aria-expanded={favoritesOpen}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer ${
-                favoritesOpen
-                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                  : 'bg-white/[0.04] hover:bg-white/10 border-white/10 text-neutral-200 hover:text-white'
-              }`}
-            >
-              <span className="text-emerald-400">⚡</span>
-              <span className="hidden sm:inline">Heavy Rotation</span>
-              {instantTracks.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-white/10 font-mono text-[10px] text-neutral-300">
-                  {instantTracks.length}
-                </span>
-              )}
-            </button>
+          <span className="text-sm font-bold text-white tracking-tight truncate">
+            {activeView === 'custom' ? 'Custom Blend' : 'Auto Profile'}
+          </span>
 
-            <button
-              type="button"
-              onClick={logout}
-              className="px-3.5 py-1.5 text-xs font-semibold rounded-full border border-white/10 hover:border-white/25 bg-white/[0.04] hover:bg-white/10 text-neutral-300 hover:text-white transition-all cursor-pointer"
-              aria-label="Log out of Spotify"
-            >
-              Log Out
-            </button>
-          </div>
-        </div>
-      </header>
+          <span className="w-9" aria-hidden="true"></span>
+        </header>
 
-      <main className={`flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 ${mainBottomPadding}`}>
-        {needsScopeUpgrade && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border border-amber-500/30 bg-amber-950/25 text-amber-100 animate-fadeIn">
-            <div className="text-xs sm:text-sm">
-              <strong className="font-bold">Liked Songs permission needed:</strong> Reconnect your Spotify account once so you can save and remove Liked Songs directly here.
-            </div>
-            <button
-              type="button"
-              onClick={login}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 text-xs font-bold shrink-0 cursor-pointer transition-colors"
-            >
-              Reconnect Spotify
-            </button>
-          </div>
-        )}
-
-        {pipelineError && (
-          <ErrorBanner
-            error={pipelineError}
-            onRetry={handleRetry}
-            onLogout={logout}
-            cooldown={cooldown}
-          />
-        )}
-
-        {mode === 'custom' && !isPipelineRunning && (
-          <section className="w-full bg-[#13161b] border border-white/[0.08] rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
-            <CustomArtistSelector
-              tokenRef={tokenRef}
-              selectedArtists={customArtists}
-              onAddArtist={handleAddCustomArtist}
-              onRemoveArtist={handleRemoveCustomArtist}
-            />
-            <div className="flex justify-end pt-3 border-t border-white/[0.07]">
+        <main className={`flex-1 w-full max-w-5xl mx-auto px-4 sm:px-8 py-6 sm:py-9 space-y-6 ${mainBottomPadding}`}>
+          {needsScopeUpgrade && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 rounded-2xl border border-amber-500/30 bg-amber-950/25 text-amber-100 animate-fadeIn">
+              <div className="text-xs sm:text-sm">
+                <strong className="font-bold">Liked Songs permission needed:</strong> Reconnect your Spotify account once so you can save and remove Liked Songs directly here.
+              </div>
               <button
                 type="button"
-                onClick={handleRetry}
-                disabled={cooldown > 0 || customArtists.length === 0}
-                className={getCustomActionButtonClasses(cooldown, customArtists.length)}
+                onClick={login}
+                className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-neutral-950 text-xs font-bold shrink-0 cursor-pointer transition-colors"
               >
-                {getCustomActionLabel(cooldown, customArtists.length, recommendations.length)}
+                Reconnect Spotify
               </button>
             </div>
-          </section>
-        )}
+          )}
 
-        {isPipelineRunning && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-7 space-y-4">
+          {pipelineError && (
+            <ErrorBanner
+              error={pipelineError}
+              onRetry={handleRefreshCurrentMix}
+              onLogout={logout}
+              cooldown={cooldown}
+            />
+          )}
+
+          {activeView === 'auto' && !isPipelineRunning && (
+            <AutoProfilePanel
+              timeRange={timeRange}
+              loadedTimeRange={loadedTimeRange}
+              seedArtists={seedArtists}
+              showSeedArtists={loadedMode === 'auto'}
+              isPipelineRunning={isPipelineRunning}
+              cooldown={cooldown}
+              onChangeTimeRange={handleChangeTimeRange}
+              onRunAutoProfile={handleRunAutoProfile}
+            />
+          )}
+
+          {activeView === 'custom' && !isPipelineRunning && (
+            <section className="w-full bg-[#13161b] border border-white/[0.08] rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
+              <CustomArtistSelector
+                tokenRef={tokenRef}
+                selectedArtists={customArtists}
+                onAddArtist={handleAddCustomArtist}
+                onRemoveArtist={handleRemoveCustomArtist}
+              />
+              <div className="flex justify-end pt-3 border-t border-white/[0.07]">
+                <button
+                  type="button"
+                  onClick={handleRunCustomBlend}
+                  disabled={cooldown > 0 || customArtists.length === 0}
+                  className={getCustomActionButtonClasses(cooldown, customArtists.length)}
+                >
+                  {getCustomActionLabel(cooldown, customArtists.length, recommendations.length)}
+                </button>
+              </div>
+            </section>
+          )}
+
+          {isPipelineRunning && (
+            <div className="py-4 space-y-4">
               <LoadingScreen step={step} progress={progress} steps={PIPELINE_STEPS} logs={logs} />
               <div className="flex justify-center">
                 <button
@@ -462,129 +454,38 @@ function App() {
                 </button>
               </div>
             </div>
-            <div className="lg:col-span-5">
-              <InstantFavorites
-                tracks={instantTracks}
-                loading={instantLoading}
+          )}
+
+          {!isPipelineRunning && recommendations.length > 0 && (
+            <div className="animate-fadeIn w-full">
+              <RecommendationGrid
+                recommendations={recommendations}
+                mode={loadedMode}
+                timeRange={loadedTimeRange}
+                warnings={visibleWarnings}
+                onDismissWarning={handleDismissWarning}
                 activePreviewTrackId={activePreviewTrackId}
                 isPreviewPlaying={isPreviewPlaying}
+                onPreviewTrack={handlePreviewTrack}
                 likedMap={likedMap}
                 pendingLikeMap={pendingLikeMap}
-                onPreviewTrack={handlePreviewTrack}
                 onToggleLike={toggleLike}
+                onLikeTracksBatch={likeTracksBatch}
                 onOpenPlaylistPicker={handleOpenPlaylistPicker}
-                subtitle="Listen to your recent favorites while your fresh recommendations load."
               />
             </div>
-          </div>
-        )}
+          )}
 
-        {!isPipelineRunning && recommendations.length > 0 && (
-          <div className="space-y-4 animate-fadeIn w-full">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-              <div className="space-y-1">
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                  {mode === 'custom' ? 'Custom Blend Recommendations' : 'Recommended For You'}
-                </h1>
-                <p className="text-xs sm:text-sm text-neutral-400">
-                  Click any song to preview in the player bar below, tap the heart to save to Liked Songs, or add tracks to any playlist.
-                </p>
-              </div>
-              <span className="text-xs font-mono text-neutral-400 shrink-0">
-                {recommendations.length} fresh tracks
-              </span>
-            </div>
-
-            <RecommendationGrid
-              recommendations={recommendations}
-              seedArtists={seedArtists}
-              mode={mode}
-              warnings={visibleWarnings}
-              onDismissWarning={handleDismissWarning}
-              timeRange={timeRange}
-              onChangeTimeRange={handleChangeTimeRange}
-              isPipelineRunning={isPipelineRunning}
-              onRefresh={handleRetry}
-              exportedPlaylistId={exportedPlaylistId}
-              isExporting={isExporting}
-              onExportPlaylist={syncNow}
-              activePreviewTrackId={activePreviewTrackId}
-              isPreviewPlaying={isPreviewPlaying}
-              onPreviewTrack={handlePreviewTrack}
-              likedMap={likedMap}
-              pendingLikeMap={pendingLikeMap}
-              onToggleLike={toggleLike}
-              onLikeTracksBatch={likeTracksBatch}
-              onOpenPlaylistPicker={handleOpenPlaylistPicker}
-            />
-          </div>
-        )}
-
-        {!isPipelineRunning && recommendations.length === 0 && mode === 'auto' && !pipelineError && (
-          <div className="max-w-xl mx-auto bg-[#13161b] border border-white/[0.08] rounded-2xl p-6 sm:p-8 shadow-xl space-y-6 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-400 text-2xl flex items-center justify-center mx-auto">
-              ♫
-            </div>
-            <div className="space-y-2">
-              <h2 className="text-lg font-bold text-white">Ready to Discover Unheard Music</h2>
-              <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed">
-                We scan your top Spotify artists, find closely linked artists across public co-listening playlists, and filter out tracks you&apos;ve already heard.
+          {!isPipelineRunning && recommendations.length === 0 && activeView === 'auto' && !pipelineError && (
+            <div className="rounded-2xl border border-dashed border-white/[0.08] py-12 px-6 text-center space-y-1.5">
+              <p className="text-sm font-semibold text-neutral-300">No recommendations loaded yet</p>
+              <p className="text-xs text-neutral-500">
+                Choose a timeframe above and click <strong className="text-neutral-300">Find New Songs</strong> to start discovering unheard tracks.
               </p>
             </div>
-            <div className="flex justify-center">
-              <button
-                type="button"
-                onClick={handleRetry}
-                disabled={cooldown > 0}
-                className={getCustomActionButtonClasses(cooldown, 1)}
-              >
-                {cooldown > 0 ? formatCooldownText(cooldown) : 'Start Recommendation Analysis'}
-              </button>
-            </div>
-          </div>
-        )}
-      </main>
-
-      {favoritesOpen && (
-        <div
-          className="fixed inset-0 z-[45] bg-black/60 backdrop-blur-xs flex justify-end animate-fadeIn"
-          onClick={handleCloseFavoritesDrawer}
-        >
-          <div
-            role="dialog"
-            aria-label="Heavy Rotation drawer"
-            onClick={function stopPropagation(event) {
-              event.stopPropagation();
-            }}
-            className="w-full max-w-md h-full bg-[#0f1115] border-l border-white/10 p-5 overflow-y-auto shadow-2xl space-y-4"
-          >
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
-              <span className="text-xs font-mono uppercase tracking-wider text-neutral-400">
-                Quick Listening
-              </span>
-              <button
-                type="button"
-                onClick={handleCloseFavoritesDrawer}
-                className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/15 text-neutral-300 hover:text-white flex items-center justify-center text-xs font-bold cursor-pointer"
-                aria-label="Close Heavy Rotation drawer"
-              >
-                ✕
-              </button>
-            </div>
-            <InstantFavorites
-              tracks={instantTracks}
-              loading={instantLoading}
-              activePreviewTrackId={activePreviewTrackId}
-              isPreviewPlaying={isPreviewPlaying}
-              likedMap={likedMap}
-              pendingLikeMap={pendingLikeMap}
-              onPreviewTrack={handlePreviewTrack}
-              onToggleLike={toggleLike}
-              onOpenPlaylistPicker={handleOpenPlaylistPicker}
-            />
-          </div>
-        </div>
-      )}
+          )}
+        </main>
+      </div>
 
       <PlaylistPickerModal
         isOpen={playlistPickerTracks.length > 0}
@@ -609,7 +510,7 @@ function App() {
         queueLength={previewState.queue.length}
         isLiked={Boolean(activePreviewTrackId && likedMap[activePreviewTrackId])}
         isLikePending={Boolean(activePreviewTrackId && pendingLikeMap[activePreviewTrackId])}
-        disableEscape={playlistPickerTracks.length > 0 || favoritesOpen}
+        disableEscape={playlistPickerTracks.length > 0 || mobileMenuOpen}
         onPlaybackStateChange={setIsPreviewPlaying}
         onToggleLike={toggleLike}
         onOpenPlaylistPicker={handleOpenPlaylistPicker}
@@ -623,10 +524,6 @@ function App() {
         onDismiss={dismissToast}
         hasDockedPlayer={Boolean(activePreviewTrack)}
       />
-
-      <footer className="py-5 border-t border-white/[0.06] text-center text-[11px] text-neutral-500 font-medium">
-        Fully client-side Spotify co-listening discovery · Your session stays in your browser
-      </footer>
     </div>
   );
 }

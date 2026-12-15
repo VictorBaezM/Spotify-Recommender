@@ -110,14 +110,20 @@ describe('App UI Integration', () => {
     spotifyApi.getLastSpotifyError.mockReturnValue(null);
   });
 
-  it('keeps Custom Blend accessible after Auto Mode recommendations load and runs with custom seeds', async () => {
+  it('keeps Custom Blend accessible after Auto Mode recommendations load without reloading on Auto Profile re-select', async () => {
     const user = userEvent.setup();
     render(<App />);
 
     expect(screen.getByText('Zebra Song')).toBeInTheDocument();
+    expect(mockRun).toHaveBeenCalledTimes(1);
 
+    // Switching to Custom Blend and back to Auto Profile must NOT re-trigger an automatic reload
     await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
-    expect(mockAbort).toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Auto Profile' }));
+    expect(mockRun).toHaveBeenCalledTimes(1);
+
+    // Switch to Custom Blend, pick MGMT, and run manually
+    await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
 
     const searchInput = screen.getByLabelText('Search Spotify artists');
     await user.type(searchInput, 'MGMT');
@@ -144,7 +150,7 @@ describe('App UI Integration', () => {
       expect.objectContaining({ description: expect.stringContaining('Tame Impala') }),
       expect.any(Object)
     );
-    expect(await screen.findByText('✓ Synced')).toBeInTheDocument();
+    expect(await screen.findByText(/Saved in your Spotify library/i)).toBeInTheDocument();
 
     pipelineState = {
       ...pipelineState,

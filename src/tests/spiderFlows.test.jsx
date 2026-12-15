@@ -5,14 +5,12 @@ import App from '../App';
 import * as useSpotifyTokenMod from '../hooks/useSpotifyToken';
 import * as usePipelineMod from '../hooks/usePipeline';
 import * as useRateLimitCooldownMod from '../hooks/useRateLimitCooldown';
-import * as useInstantFavoritesMod from '../hooks/useInstantFavorites';
 import * as spotifyApi from '../api/spotify';
 import * as spotifyEmbedApi from '../api/spotifyEmbedApi';
 
 vi.mock('../hooks/useSpotifyToken');
 vi.mock('../hooks/usePipeline');
 vi.mock('../hooks/useRateLimitCooldown');
-vi.mock('../hooks/useInstantFavorites');
 vi.mock('../api/spotify');
 vi.mock('../api/spotifyEmbedApi');
 
@@ -46,25 +44,6 @@ const SPIDER_TRACKS = [
     artists: [{ name: 'Zedd' }],
     album: { name: 'Clarity', images: [{ url: 'https://img/sp3.jpg' }] },
     external_urls: { spotify: 'https://open.spotify.com/track/sp-3' },
-  },
-];
-
-const HEAVY_ROTATION_TRACKS = [
-  {
-    id: 'hr-1',
-    name: 'Playing with Ruby',
-    uri: 'spotify:track:hr-1',
-    artists: [{ name: 'Niwashi' }],
-    album: { name: 'Ruby EP', images: [{ url: 'https://img/hr1.jpg' }] },
-    external_urls: { spotify: 'https://open.spotify.com/track/hr-1' },
-  },
-  {
-    id: 'hr-2',
-    name: 'Crystal Echoes',
-    uri: 'spotify:track:hr-2',
-    artists: [{ name: 'Mili' }],
-    album: { name: 'Miracle Milk', images: [{ url: 'https://img/hr2.jpg' }] },
-    external_urls: { spotify: 'https://open.spotify.com/track/hr-2' },
   },
 ];
 
@@ -115,10 +94,6 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
 
     usePipelineMod.usePipeline.mockImplementation(() => pipelineState);
     useRateLimitCooldownMod.useRateLimitCooldown.mockReturnValue(0);
-    useInstantFavoritesMod.useInstantFavorites.mockReturnValue({
-      tracks: HEAVY_ROTATION_TRACKS,
-      loading: false,
-    });
 
     spotifyApi.getCurrentUserId.mockResolvedValue('user-1');
     spotifyApi.getUserPlaylists.mockResolvedValue(OWNED_PLAYLISTS);
@@ -418,42 +393,48 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
     });
   });
 
-  describe('Flow F — Heavy Rotation Drawer, Mix Player Toggle & Layered Escape Stack', () => {
-    it('closes overlays one layer at a time on Escape (Modal -> Drawer -> Preview Dock) and toggles Mix Player', async () => {
+  describe('Flow F — Left Sidebar Manual Timeframe Refresh & Layered Escape Stack', () => {
+    it('does not auto-reload when switching views or timeframe until clicking Apply & Find Songs, and layers Escape cleanly', async () => {
       const user = userEvent.setup();
       render(<App />);
 
-      // Verify Mix Player expand/collapse
-      const showMixBtn = await screen.findByRole('button', { name: 'Show Mix Player' });
-      await user.click(showMixBtn);
-      expect(screen.getByTitle('Spotify Recommendations Playlist Player')).toBeInTheDocument();
-      await user.click(screen.getByRole('button', { name: 'Hide Mix Player' }));
-      expect(screen.queryByTitle('Spotify Recommendations Playlist Player')).not.toBeInTheDocument();
+      // Initial mount triggers 1 auto run
+      expect(mockRun).toHaveBeenCalledTimes(1);
 
-      // Open Heavy Rotation drawer -> click a track -> Custom bottom player opens
-      await user.click(screen.getByRole('button', { name: /Heavy Rotation/i }));
-      const drawer = screen.getByRole('dialog', { name: 'Heavy Rotation drawer' });
-      await user.click(within(drawer).getByRole('button', { name: 'Playing with Ruby' }));
+      // Switching Auto Profile <-> Custom Blend does NOT re-trigger load
+      await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
+      await user.click(screen.getByRole('button', { name: 'Auto Profile' }));
+      expect(mockRun).toHaveBeenCalledTimes(1);
+
+      // Picking a new timeframe highlights manual "Apply & Find Songs" without auto-reloading
+      await user.click(screen.getByLabelText('Use top artists from All Time'));
+      expect(mockRun).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole('button', { name: 'Apply & Find Songs' }));
+      expect(mockRun).toHaveBeenCalledTimes(2);
+      expect(mockRun).toHaveBeenLastCalledWith('long_term', null);
+
+      // Open custom bottom player, mobile nav menu, and Playlist Picker -> Escape peels 1 layer at a time
+      await user.click(screen.getByRole('button', { name: 'ENERGY' }));
       const dock = screen.getByLabelText('Track preview player');
-      expect(within(dock).getByText('Playing with Ruby')).toBeInTheDocument();
-      expect(within(dock).getByText('Niwashi')).toBeInTheDocument();
 
-      // Open Playlist Picker from inside Drawer on top of BOTH Drawer and Dock
-      await user.click(within(drawer).getByLabelText('Add Playing with Ruby to a playlist'));
+      await user.click(screen.getByLabelText('Open navigation menu'));
+      expect(screen.getByRole('dialog', { name: 'Navigation menu' })).toBeInTheDocument();
+
+      await user.click(within(dock).getByLabelText('Add ENERGY to a playlist'));
       expect(await screen.findByRole('dialog', { name: 'Add to Spotify playlist' })).toBeInTheDocument();
 
       // Escape #1 closes ONLY the Playlist Picker Modal
       await user.keyboard('{Escape}');
       expect(screen.queryByRole('dialog', { name: 'Add to Spotify playlist' })).not.toBeInTheDocument();
-      expect(screen.getByRole('dialog', { name: 'Heavy Rotation drawer' })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Navigation menu' })).toBeInTheDocument();
       expect(screen.getByLabelText('Track preview player')).toBeInTheDocument();
 
-      // Escape #2 closes ONLY the Heavy Rotation Drawer
+      // Escape #2 closes ONLY the Mobile Navigation Menu
       await user.keyboard('{Escape}');
-      expect(screen.queryByRole('dialog', { name: 'Heavy Rotation drawer' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: 'Navigation menu' })).not.toBeInTheDocument();
       expect(screen.getByLabelText('Track preview player')).toBeInTheDocument();
 
-      // Escape #3 closes the Docked Preview Player
+      // Escape #3 closes the Custom Bottom Player
       await user.keyboard('{Escape}');
       expect(screen.queryByLabelText('Track preview player')).not.toBeInTheDocument();
     });
