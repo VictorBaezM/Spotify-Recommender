@@ -106,10 +106,25 @@ export function RecommendationGrid({
   const [viewMode, setViewMode] = useState('list');
   const [filterQuery, setFilterQuery] = useState('');
   const [showPlaylistEmbed, setShowPlaylistEmbed] = useState(false);
+  const [isSelectMode, setIsSelectMode] = useState(false);
   const [selectionState, setSelectionState] = useState({ batch: null, ids: [] });
 
   const selectedIds = selectionState.batch === recommendations ? selectionState.ids : [];
   const displayedTracks = filterAndSortRecommendations(recommendations, filterQuery, sortBy);
+
+  function handleToggleSelectMode() {
+    setIsSelectMode(function flipSelectMode(previous) {
+      if (previous) {
+        setSelectionState({ batch: recommendations, ids: [] });
+      }
+      return !previous;
+    });
+  }
+
+  function handleExitSelectMode() {
+    setIsSelectMode(false);
+    setSelectionState({ batch: recommendations, ids: [] });
+  }
 
   function handleSortChange(event) {
     setSortBy(event.target.value);
@@ -269,6 +284,7 @@ export function RecommendationGrid({
           isPlaying={isPlayingThis}
           isLiked={isLiked}
           isLikePending={isLikePending}
+          isSelectMode={isSelectMode}
           isSelected={isSelected}
           onPreview={handlePreviewFromList}
           onToggleLike={onToggleLike}
@@ -287,6 +303,7 @@ export function RecommendationGrid({
         isPlaying={isPlayingThis}
         isLiked={isLiked}
         isLikePending={isLikePending}
+        isSelectMode={isSelectMode}
         isSelected={isSelected}
         onPreview={handlePreviewFromList}
         onToggleLike={onToggleLike}
@@ -328,6 +345,23 @@ export function RecommendationGrid({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleToggleSelectMode}
+              disabled={displayedTracks.length === 0}
+              aria-pressed={isSelectMode}
+              className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
+                isSelectMode
+                  ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+                  : 'bg-white/[0.06] hover:bg-white/[0.12] text-neutral-200 hover:text-white'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              <span>{isSelectMode ? 'Done' : 'Select'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handleSaveAllToPlaylist}
@@ -500,10 +534,12 @@ export function RecommendationGrid({
       )}
 
       <BatchActionBar
+        isSelectMode={isSelectMode}
         selectedCount={selectedIds.length}
         totalCount={displayedTracks.length}
         onSelectAll={handleSelectAllVisible}
         onClearSelection={handleClearSelection}
+        onExitSelectMode={handleExitSelectMode}
         onLikeSelected={handleLikeSelected}
         onAddSelectedToPlaylist={handleAddSelectedToPlaylist}
       />

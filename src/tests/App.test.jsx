@@ -191,14 +191,16 @@ describe('App UI Integration', () => {
     expect(headings[0]).toBe('Alpha Track');
     expect(headings[1]).toBe('Zebra Song');
 
-    // Clicking the song title opens it in the docked preview player (not crushed inside the card)
+    // Clicking the song title opens it in the custom bottom player bar
     await user.click(screen.getByText('Alpha Track'));
     const playerDock = screen.getByLabelText('Track preview player');
-    expect(await within(playerDock).findByTitle('Alpha Track by MGMT')).toBeInTheDocument();
+    expect(within(playerDock).getByText('Alpha Track')).toBeInTheDocument();
+    expect(within(playerDock).getByText('MGMT')).toBeInTheDocument();
 
-    // Advance to next track in queue
+    // Advance to next track in queue using integrated Next control
     await user.click(within(playerDock).getByLabelText('Preview next track'));
-    expect(await within(playerDock).findByTitle('Zebra Song by Beach House')).toBeInTheDocument();
+    expect(within(playerDock).getByText('Zebra Song')).toBeInTheDocument();
+    expect(within(playerDock).getByText('Beach House')).toBeInTheDocument();
 
     // Close preview bar
     await user.click(within(playerDock).getByLabelText('Close preview for Zebra Song'));
@@ -270,11 +272,15 @@ describe('App UI Integration', () => {
     );
   });
 
-  it('supports batch track selection, filtering, and switching between List and Grid views', async () => {
+  it('supports on-demand multi-select mode, filtering, and switching between List and Grid views', async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Select both tracks via checkboxes -> batch bar appears
+    // Checkboxes stay hidden by default until Select mode is enabled
+    expect(screen.queryByLabelText('Select Zebra Song')).not.toBeInTheDocument();
+
+    // Enable Select mode -> checkboxes and batch bar appear
+    await user.click(screen.getByRole('button', { name: 'Select' }));
     await user.click(screen.getByLabelText('Select Zebra Song'));
     await user.click(screen.getByLabelText('Select Alpha Track'));
     expect(screen.getByText(/songs selected/i)).toBeInTheDocument();

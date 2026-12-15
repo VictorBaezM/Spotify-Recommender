@@ -147,56 +147,56 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
     spotifyEmbedApi.preloadSpotifyIframeApi.mockImplementation(() => {});
   });
 
-  describe('Flow A — Docked Track Preview, Click-to-Play IFrame API & Rapid Monkey Switching', () => {
-    it('opens streamlined preview dock with no redundant buttons, steps next/prev, and closes on Escape', async () => {
+  describe('Flow A — Custom Native Bottom Player, Click-to-Play IFrame API & Seek', () => {
+    it('opens unified custom bottom player with integrated Prev/Play/Next, scrubber, and closes on Escape', async () => {
       const user = userEvent.setup();
       render(<App />);
 
-      // 1. Click song title -> Streamlined docked preview bar opens at 1 / 3
+      // 1. Click song title -> Custom bottom player bar opens at 1 / 3
       await user.click(screen.getByRole('button', { name: 'ENERGY' }));
       const dock = screen.getByLabelText('Track preview player');
-      expect(await within(dock).findByTitle('ENERGY by Knock2, ISOxo')).toBeInTheDocument();
-      expect(within(dock).getAllByText(/1 \/ 3/).length).toBeGreaterThan(0);
-
-      // Verify redundant Like, Playlist, and Open-on-Spotify buttons are absent from the bottom dock
-      expect(within(dock).queryByLabelText(/Liked Songs/i)).not.toBeInTheDocument();
-      expect(within(dock).queryByLabelText(/to a playlist/i)).not.toBeInTheDocument();
-      expect(within(dock).queryByLabelText(/Open .* on Spotify/i)).not.toBeInTheDocument();
+      expect(within(dock).getByText('ENERGY')).toBeInTheDocument();
+      expect(within(dock).getByText('Knock2, ISOxo')).toBeInTheDocument();
+      expect(within(dock).getByText('1 / 3')).toBeInTheDocument();
+      expect(within(dock).getByLabelText('Seek track position')).toBeInTheDocument();
 
       // 2. Step Next x2, then Previous x1 -> arrives at 2 / 3 (Alpha Horizon)
       await user.click(within(dock).getByLabelText('Preview next track'));
       await user.click(within(dock).getByLabelText('Preview next track'));
       await user.click(within(dock).getByLabelText('Preview previous track'));
-      expect(await within(dock).findByTitle('Alpha Horizon by Beach House')).toBeInTheDocument();
-      expect(within(dock).getAllByText(/2 \/ 3/).length).toBeGreaterThan(0);
+      expect(within(dock).getByText('Alpha Horizon')).toBeInTheDocument();
+      expect(within(dock).getByText('2 / 3')).toBeInTheDocument();
 
-      // 3. Monkey rapid clicks across 3 tracks -> strictly 1 embed iframe in DOM
+      // 3. Monkey rapid clicks across 3 tracks -> player updates cleanly
       await user.click(screen.getByRole('button', { name: 'Midnight Pulse' }));
       await user.click(screen.getByRole('button', { name: 'ENERGY' }));
       await user.click(screen.getByRole('button', { name: 'Alpha Horizon' }));
-      expect(document.querySelectorAll('iframe')).toHaveLength(1);
-      expect(await within(dock).findByTitle('Alpha Horizon by Beach House')).toBeInTheDocument();
+      expect(within(dock).getByText('Alpha Horizon')).toBeInTheDocument();
 
-      // 4. Escape closes the docked preview cleanly
+      // 4. Escape closes the custom player bar cleanly
       await user.keyboard('{Escape}');
       expect(screen.queryByLabelText('Track preview player')).not.toBeInTheDocument();
-      expect(document.querySelectorAll('iframe')).toHaveLength(0);
     });
 
-    it('immediately plays via Spotify IFrame API on hover Play click, toggles pause on re-click, and reuses controller on track switch', async () => {
+    it('immediately plays via headless Spotify EmbedController, toggles pause, seeks, and reuses controller on track switch', async () => {
       const user = userEvent.setup();
       const listeners = {};
       const mockController = {
         play: vi.fn(() => {
           if (listeners.playback_update) {
-            listeners.playback_update({ data: { isPaused: false } });
+            listeners.playback_update({
+              data: { isPaused: false, isBuffering: false, position: 4000, duration: 30000 },
+            });
           }
         }),
         togglePlay: vi.fn(() => {
           if (listeners.playback_update) {
-            listeners.playback_update({ data: { isPaused: true } });
+            listeners.playback_update({
+              data: { isPaused: true, isBuffering: false, position: 4000, duration: 30000 },
+            });
           }
         }),
+        seek: vi.fn(),
         loadUri: vi.fn(),
         destroy: vi.fn(),
         addListener: vi.fn((eventName, handler) => {
@@ -217,16 +217,21 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
 
       render(<App />);
 
-      // Click hover Play button on track 1 -> creates controller and auto-plays on ready
+      // Click hover Play button on track 1 -> creates headless controller and auto-plays on ready
       await user.click(screen.getByLabelText('Play preview for ENERGY'));
       await waitFor(() => {
         expect(createController).toHaveBeenCalledTimes(1);
         expect(mockController.play).toHaveBeenCalledTimes(1);
       });
 
-      // Row hover button updates to Pause while playing
-      const pauseBtn = await screen.findByLabelText('Pause preview for ENERGY');
-      await user.click(pauseBtn);
+      // Custom player bar shows Pause button and live position/duration (0:04 / 0:30)
+      const dock = screen.getByLabelText('Track preview player');
+      expect(within(dock).getByLabelText('Pause ENERGY')).toBeInTheDocument();
+      expect(within(dock).getByText('0:04')).toBeInTheDocument();
+      expect(within(dock).getByText('0:30')).toBeInTheDocument();
+
+      // Clicking Pause inside our custom player bar calls togglePlay()
+      await user.click(within(dock).getByLabelText('Pause ENERGY'));
       expect(mockController.togglePlay).toHaveBeenCalledTimes(1);
 
       // Click Play on track 2 -> reuses same controller with loadUri + play
@@ -287,10 +292,15 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
     });
   });
 
-  describe('Flow C — Batch Selection State Flow', () => {
-    it('tracks checkbox selection, Select All, and Clear transitions cleanly', async () => {
+  describe('Flow C — On-Demand Multi-Select Mode & Batch Action Bar', () => {
+    it('hides checkboxes by default, reveals them on Select click, tracks Select All / Clear, and hides on Done', async () => {
       const user = userEvent.setup();
       render(<App />);
+
+      expect(screen.queryByLabelText('Select ENERGY')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Select' }));
+      expect(screen.getByText(/Tap tracks below to select/i)).toBeInTheDocument();
 
       await user.click(screen.getByLabelText('Select ENERGY'));
       await user.click(screen.getByLabelText('Select Alpha Horizon'));
@@ -300,7 +310,12 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
       expect(screen.queryByRole('button', { name: /Select all/i })).not.toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'Clear' }));
-      expect(screen.queryByText(/songs selected/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/Tap tracks below to select/i)).toBeInTheDocument();
+
+      const doneButtons = screen.getAllByRole('button', { name: 'Done' });
+      await user.click(doneButtons[0]);
+      expect(screen.queryByLabelText('Select ENERGY')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Tap tracks below to select/i)).not.toBeInTheDocument();
     });
   });
 
@@ -415,12 +430,13 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
       await user.click(screen.getByRole('button', { name: 'Hide Mix Player' }));
       expect(screen.queryByTitle('Spotify Recommendations Playlist Player')).not.toBeInTheDocument();
 
-      // Open Heavy Rotation drawer -> click a track -> Dock opens
+      // Open Heavy Rotation drawer -> click a track -> Custom bottom player opens
       await user.click(screen.getByRole('button', { name: /Heavy Rotation/i }));
       const drawer = screen.getByRole('dialog', { name: 'Heavy Rotation drawer' });
       await user.click(within(drawer).getByRole('button', { name: 'Playing with Ruby' }));
       const dock = screen.getByLabelText('Track preview player');
-      expect(await within(dock).findByTitle('Playing with Ruby by Niwashi')).toBeInTheDocument();
+      expect(within(dock).getByText('Playing with Ruby')).toBeInTheDocument();
+      expect(within(dock).getByText('Niwashi')).toBeInTheDocument();
 
       // Open Playlist Picker from inside Drawer on top of BOTH Drawer and Dock
       await user.click(within(drawer).getByLabelText('Add Playing with Ruby to a playlist'));

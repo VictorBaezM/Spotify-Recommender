@@ -11,6 +11,16 @@ function getArtistsText(track) {
   return names.length > 0 ? names.join(', ') : 'Unknown Artist';
 }
 
+function getCardToneClass(isSelected, isActivePreview) {
+  if (isSelected) {
+    return 'bg-emerald-500/[0.11] border-emerald-500/45 shadow-emerald-500/10';
+  }
+  if (isActivePreview) {
+    return 'bg-emerald-500/[0.08] border-emerald-500/40 shadow-emerald-500/10';
+  }
+  return 'bg-[#14171c] border-white/[0.08] hover:border-white/20 hover:bg-[#191d24]';
+}
+
 function getCardArtwork(track) {
   const images = track && track.album && Array.isArray(track.album.images) ? track.album.images : [];
   if (images[0] && images[0].url) {
@@ -43,6 +53,7 @@ export function RecommendationCard({
   isPlaying = false,
   isLiked,
   isLikePending,
+  isSelectMode = false,
   isSelected,
   onPreview,
   onToggleLike,
@@ -72,9 +83,7 @@ export function RecommendationCard({
     onToggleSelect(track.id);
   }
 
-  const cardTone = isActivePreview
-    ? 'bg-emerald-500/[0.08] border-emerald-500/40 shadow-emerald-500/10'
-    : 'bg-[#14171c] border-white/[0.08] hover:border-white/20 hover:bg-[#191d24]';
+  const cardTone = getCardToneClass(isSelected, isActivePreview);
 
   const coverRingTone = isActivePreview
     ? 'ring-2 ring-white/80 shadow-xl shadow-black/60'
@@ -88,26 +97,39 @@ export function RecommendationCard({
     ? 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
     : 'bg-white/[0.05] text-neutral-300 hover:text-white hover:bg-white/[0.12]';
 
+  const selectCircleTone = isSelected
+    ? 'bg-emerald-500 border-emerald-500 text-neutral-950'
+    : 'border-white/25 hover:border-emerald-400 bg-transparent text-transparent';
+
   return (
     <article
       className={`group relative flex flex-col justify-between rounded-2xl border p-4 transition-all duration-200 shadow-lg hover:shadow-xl ${cardTone}`}
     >
       <div className="space-y-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <label
-            className="flex items-center justify-center cursor-pointer"
-            title="Select for batch save"
-          >
-            <input
-              id={`select-card-track-${track.id}`}
-              name={`select-card-track-${track.id}`}
-              type="checkbox"
-              checked={isSelected}
-              onChange={handleSelectChange}
-              aria-label={`Select ${trackName}`}
-              className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
-            />
-          </label>
+        <div className={`flex items-center gap-2 ${isSelectMode ? 'justify-between' : 'justify-end'}`}>
+          {isSelectMode && (
+            <label
+              className="flex items-center justify-center cursor-pointer"
+              title={isSelected ? 'Deselect track' : 'Select track'}
+            >
+              <input
+                id={`select-card-track-${track.id}`}
+                name={`select-card-track-${track.id}`}
+                type="checkbox"
+                checked={isSelected}
+                onChange={handleSelectChange}
+                aria-label={`Select ${trackName}`}
+                className="sr-only"
+              />
+              <span
+                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-150 ${selectCircleTone}`}
+              >
+                <svg className="w-3 h-3 stroke-current" fill="none" viewBox="0 0 24 24" strokeWidth="3">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              </span>
+            </label>
+          )}
 
           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
             {matchPercent}% match

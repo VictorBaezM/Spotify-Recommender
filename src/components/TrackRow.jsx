@@ -22,6 +22,16 @@ function getArtistsText(track) {
   return names.length > 0 ? names.join(', ') : 'Unknown Artist';
 }
 
+function getRowToneClass(isSelected, isActivePreview) {
+  if (isSelected) {
+    return 'bg-emerald-500/[0.11] border-emerald-500/35';
+  }
+  if (isActivePreview) {
+    return 'bg-emerald-500/[0.08] border-emerald-500/30';
+  }
+  return 'bg-[#13161b]/70 hover:bg-[#1a1e25] border-white/[0.06] hover:border-white/12';
+}
+
 function formatDuration(durationMs) {
   if (typeof durationMs !== 'number' || durationMs <= 0) {
     return null;
@@ -58,6 +68,7 @@ export function TrackRow({
   isPlaying = false,
   isLiked,
   isLikePending,
+  isSelectMode = false,
   isSelected,
   onPreview,
   onToggleLike,
@@ -88,9 +99,7 @@ export function TrackRow({
     onToggleSelect(track.id);
   }
 
-  const rowTone = isActivePreview
-    ? 'bg-emerald-500/[0.08] border-emerald-500/30'
-    : 'bg-[#13161b]/70 hover:bg-[#1a1e25] border-white/[0.06] hover:border-white/12';
+  const rowTone = getRowToneClass(isSelected, isActivePreview);
 
   const coverRingTone = isActivePreview
     ? 'ring-2 ring-white/80 shadow-lg shadow-black/50'
@@ -104,24 +113,38 @@ export function TrackRow({
     ? 'text-emerald-400 bg-emerald-500/12 hover:bg-emerald-500/20'
     : 'text-neutral-400 hover:text-white hover:bg-white/[0.08]';
 
+  const selectCircleTone = isSelected
+    ? 'bg-emerald-500 border-emerald-500 text-neutral-950'
+    : 'border-white/25 hover:border-emerald-400 bg-transparent text-transparent';
+
   return (
     <div
       className={`group flex items-center gap-3 sm:gap-4 px-3 sm:px-4 py-2.5 rounded-2xl border transition-all duration-200 ${rowTone}`}
     >
-      <label className="flex items-center justify-center shrink-0 cursor-pointer" title="Select for batch save">
-        <input
-          id={`select-track-${track.id}`}
-          name={`select-track-${track.id}`}
-          type="checkbox"
-          checked={isSelected}
-          onChange={handleSelectChange}
-          aria-label={`Select ${trackName}`}
-          className="w-4 h-4 rounded accent-emerald-500 cursor-pointer"
-        />
-      </label>
-
-      <div className="hidden sm:flex w-6 justify-center shrink-0">
-        {isPlaying ? (
+      <div className={`${isSelectMode ? 'flex' : 'hidden sm:flex'} w-6 justify-center shrink-0`}>
+        {isSelectMode ? (
+          <label
+            className="flex items-center justify-center cursor-pointer"
+            title={isSelected ? 'Deselect track' : 'Select track'}
+          >
+            <input
+              id={`select-track-${track.id}`}
+              name={`select-track-${track.id}`}
+              type="checkbox"
+              checked={isSelected}
+              onChange={handleSelectChange}
+              aria-label={`Select ${trackName}`}
+              className="sr-only"
+            />
+            <span
+              className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-150 ${selectCircleTone}`}
+            >
+              <svg className="w-3 h-3 stroke-current" fill="none" viewBox="0 0 24 24" strokeWidth="3">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </span>
+          </label>
+        ) : isPlaying ? (
           <span className="inline-flex items-end gap-[2px] h-3.5" aria-label="Now playing">
             <span className="w-[2.5px] h-full rounded-full bg-emerald-400 eq-bar"></span>
             <span className="w-[2.5px] h-full rounded-full bg-emerald-400 eq-bar eq-bar-delay-1"></span>

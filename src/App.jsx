@@ -607,8 +607,12 @@ function App() {
         playAction={previewState.playAction}
         queueIndex={previewQueueIndex}
         queueLength={previewState.queue.length}
+        isLiked={Boolean(activePreviewTrackId && likedMap[activePreviewTrackId])}
+        isLikePending={Boolean(activePreviewTrackId && pendingLikeMap[activePreviewTrackId])}
         disableEscape={playlistPickerTracks.length > 0 || favoritesOpen}
         onPlaybackStateChange={setIsPreviewPlaying}
+        onToggleLike={toggleLike}
+        onOpenPlaylistPicker={handleOpenPlaylistPicker}
         onPrevious={handlePreviousPreview}
         onNext={handleNextPreview}
         onClose={handleClosePreview}
