@@ -110,11 +110,12 @@ describe('App UI Integration', () => {
     spotifyApi.getLastSpotifyError.mockReturnValue(null);
   });
 
-  it('keeps Custom Blend accessible after Auto Mode recommendations load without reloading on Auto Profile re-select', async () => {
+  it('keeps Custom Blend accessible via the unified New Custom Blend confirmation submenu without auto-reloading', async () => {
     const user = userEvent.setup();
     render(<App />);
 
     expect(screen.getByText('Zebra Song')).toBeInTheDocument();
+    expect(screen.getByText('Tame Impala')).toBeInTheDocument();
     expect(mockRun).toHaveBeenCalledTimes(1);
 
     // Switching to Custom Blend and back to Auto Profile must NOT re-trigger an automatic reload
@@ -122,17 +123,20 @@ describe('App UI Integration', () => {
     await user.click(screen.getByRole('button', { name: 'Auto Profile' }));
     expect(mockRun).toHaveBeenCalledTimes(1);
 
-    // Switch to Custom Blend, pick MGMT, and run manually
+    // Switch to Custom Blend, open New Custom Blend submenu, pick MGMT, continue -> confirm
     await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
+    await user.click(screen.getByRole('button', { name: 'New Custom Blend' }));
 
-    const searchInput = screen.getByLabelText('Search Spotify artists');
+    const dialog = screen.getByRole('dialog', { name: 'Configure Custom Blend' });
+    const searchInput = within(dialog).getByLabelText('Search Spotify artists');
     await user.type(searchInput, 'MGMT');
 
-    const mgmtOption = await screen.findByRole('button', { name: /MGMT/i });
+    const mgmtOption = await within(dialog).findByRole('button', { name: /MGMT/i });
     await user.click(mgmtOption);
 
-    const runBtn = screen.getByRole('button', { name: /Update Custom Blend/i });
-    await user.click(runBtn);
+    await user.click(within(dialog).getByRole('button', { name: 'Continue' }));
+    expect(within(dialog).getByText('Confirm Custom Blend')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm & Find Songs' }));
 
     expect(mockRun).toHaveBeenLastCalledWith('medium_term', [
       { id: 'art-mgmt', name: 'MGMT', images: [] },

@@ -32,6 +32,16 @@ function formatScopeCaption(timeRange) {
   return 'Past 6 Months';
 }
 
+function formatArtistNamesList(seedArtists) {
+  const names = [];
+  for (const artist of seedArtists) {
+    if (artist && artist.name) {
+      names.push(artist.name);
+    }
+  }
+  return names.join(', ');
+}
+
 function filterAndSortRecommendations(recommendations, filterQuery, sortBy) {
   const cleanQuery = String(filterQuery || '').trim().toLowerCase();
   const matched = [];
@@ -68,18 +78,21 @@ function filterAndSortRecommendations(recommendations, filterQuery, sortBy) {
 }
 
 /**
- * Decluttered main recommendation stage: clean page header with concise action pills,
- * a single-row filter/sort/view strip, optional batch selection bar, and the track list/grid.
- * Context controls (listening window, seed artists, synced playlist) live cleanly in AppSidebar.
+ * Decluttered main recommendation stage: clean page header with inline Artists Used
+ * tags and consistent New Mix / New Blend submenu trigger, a single unified toolbar
+ * aligning Filter, Select, Save All, Sort, and List/Grid view, and the track list/grid.
  *
  * @param {object} props
  */
 export function RecommendationGrid({
   recommendations,
+  seedArtists = [],
+  activeView = 'auto',
   mode = 'auto',
   timeRange = 'medium_term',
   warnings,
   onDismissWarning,
+  onOpenRunMenu,
   activePreviewTrackId,
   isPreviewPlaying = false,
   onPreviewTrack,
@@ -275,31 +288,87 @@ export function RecommendationGrid({
   const gridBtnTone = viewMode === 'grid'
     ? 'bg-white/12 text-white'
     : 'text-neutral-400 hover:text-white';
+  const selectBtnTone = isSelectMode
+    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+    : 'bg-white/[0.04] hover:bg-white/[0.09] border-white/[0.08] text-neutral-200 hover:text-white';
   const subtitleContext = mode === 'custom' ? 'Custom Blend' : formatScopeCaption(timeRange);
+  const artistsSummaryText = formatArtistNamesList(seedArtists);
+  const runActionLabel = activeView === 'custom' ? 'New Custom Blend' : 'New Mix';
 
   return (
     <div className="w-full space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+        <div className="space-y-1 min-w-0">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-            {mode === 'custom' ? 'Custom Blend' : 'Recommended For You'}
+            {activeView === 'custom' ? 'Custom Blend' : 'Recommended For You'}
           </h1>
-          <p className="text-xs sm:text-sm text-neutral-400">
-            {recommendations.length} unheard tracks · {subtitleContext}
+          <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span>{recommendations.length} unheard tracks</span>
+            <span className="text-neutral-600" aria-hidden="true">·</span>
+            <span>{subtitleContext}</span>
+            {artistsSummaryText && (
+              <>
+                <span className="text-neutral-600" aria-hidden="true">·</span>
+                <span className="text-neutral-500">Artists used:</span>
+                <span className="text-neutral-300 font-medium">{artistsSummaryText}</span>
+              </>
+            )}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenRunMenu}
+          className="h-10 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-neutral-950 text-xs font-bold flex items-center justify-center gap-2 transition-all active:scale-95 shadow-md shadow-emerald-500/15 cursor-pointer shrink-0 self-start"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.3">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+          </svg>
+          <span>{runActionLabel}</span>
+        </button>
+      </div>
+
+      {/* Unified single-row toolbar: Filter, Select, Save All, Sort, and List/Grid share identical pill geometry */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-white/[0.06]">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+          <div className="relative w-full sm:w-56">
+            <input
+              id="filter-recommendations"
+              name="filter-recommendations"
+              type="text"
+              value={filterQuery}
+              onChange={handleFilterChange}
+              placeholder="Filter tracks or artists..."
+              aria-label="Filter recommendations"
+              className="w-full h-9 pl-9 pr-8 rounded-full bg-white/[0.04] border border-white/[0.08] focus:border-emerald-500 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors"
+            />
+            <svg
+              className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+              strokeWidth="2"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+            {filterQuery && (
+              <button
+                type="button"
+                onClick={handleClearFilter}
+                aria-label="Clear track filter"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-white text-[10px] cursor-pointer"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={handleToggleSelectMode}
             disabled={displayedTracks.length === 0}
             aria-pressed={isSelectMode}
-            className={`px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
-              isSelectMode
-                ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
-                : 'bg-white/[0.06] hover:bg-white/[0.12] text-neutral-200 hover:text-white'
-            }`}
+            className={`h-9 px-3.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-40 ${selectBtnTone}`}
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -311,56 +380,22 @@ export function RecommendationGrid({
             type="button"
             onClick={handleSaveAllToPlaylist}
             disabled={displayedTracks.length === 0}
-            className="px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-neutral-950 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-sm"
+            className="h-9 px-3.5 rounded-full bg-white/[0.04] hover:bg-emerald-500/15 border border-white/[0.08] hover:border-emerald-500/35 disabled:opacity-40 text-neutral-200 hover:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
           >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.4">
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2.2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
             </svg>
             <span>Save All to Playlist</span>
           </button>
         </div>
-      </div>
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1 border-b border-white/[0.06]">
-        <div className="relative w-full sm:w-64">
-          <input
-            id="filter-recommendations"
-            name="filter-recommendations"
-            type="text"
-            value={filterQuery}
-            onChange={handleFilterChange}
-            placeholder="Filter tracks or artists..."
-            aria-label="Filter recommendations"
-            className="w-full py-2 pl-9 pr-8 rounded-full bg-white/[0.04] border border-white/[0.08] focus:border-emerald-500 text-xs text-white placeholder-neutral-500 focus:outline-none transition-colors"
-          />
-          <svg
-            className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-            strokeWidth="2"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
-          {filterQuery && (
-            <button
-              type="button"
-              onClick={handleClearFilter}
-              aria-label="Clear track filter"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-white text-[10px] cursor-pointer"
-            >
-              ✕
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center justify-end gap-2 pb-2 sm:pb-0">
+        <div className="flex items-center gap-2 shrink-0">
           <select
             id="sort-recommendations"
             name="sort-recommendations"
             value={sortBy}
             onChange={handleSortChange}
-            className="px-3 py-1.5 rounded-full text-xs font-semibold bg-white/[0.04] text-neutral-200 border border-white/[0.08] focus:outline-none focus:border-emerald-500 cursor-pointer"
+            className="h-9 px-3 rounded-full text-xs font-semibold bg-white/[0.04] text-neutral-200 border border-white/[0.08] focus:outline-none focus:border-emerald-500 cursor-pointer"
             aria-label="Sort recommendations by"
           >
             <option value="match" className="bg-[#14171c]">Sort: Best Match</option>
@@ -368,14 +403,14 @@ export function RecommendationGrid({
             <option value="artist" className="bg-[#14171c]">Sort: Artist (A–Z)</option>
           </select>
 
-          <div className="inline-flex rounded-full p-0.5 bg-white/[0.04] border border-white/[0.08]" role="group" aria-label="View layout">
+          <div className="h-9 inline-flex items-center rounded-full p-1 bg-white/[0.04] border border-white/[0.08]" role="group" aria-label="View layout">
             <button
               type="button"
               onClick={handleSelectListView}
               aria-pressed={viewMode === 'list'}
               aria-label="List view"
               title="List view"
-              className={`p-1.5 rounded-full transition-colors cursor-pointer ${listBtnTone}`}
+              className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${listBtnTone}`}
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
@@ -387,7 +422,7 @@ export function RecommendationGrid({
               aria-pressed={viewMode === 'grid'}
               aria-label="Grid view"
               title="Grid view"
-              className={`p-1.5 rounded-full transition-colors cursor-pointer ${gridBtnTone}`}
+              className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${gridBtnTone}`}
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4 5h6v6H4V5zm10 0h6v6h-6V5zM4 15h6v6H4v-6zm10 0h6v6h-6v-6z" />

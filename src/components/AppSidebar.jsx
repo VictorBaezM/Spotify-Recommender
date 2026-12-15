@@ -1,3 +1,5 @@
+import { BrandLogo } from './BrandLogo';
+
 function getNavItemTone(isActive) {
   if (isActive) {
     return 'bg-white/[0.08] text-white font-semibold';
@@ -27,14 +29,15 @@ function renderPlaylistStatusLine(exportedPlaylistId, isExporting) {
 
 /**
  * Minimal global left navigation sidebar (and responsive mobile slide-out drawer)
- * dedicated strictly to top-level view switching, global Spotify playlist status,
- * and account logout—keeping view-specific options inside each view's own container.
+ * dedicated strictly to top-level view switching (Auto Profile, Custom Blend,
+ * Profile Overview), global Spotify playlist status, and account logout.
  *
  * @param {object} props
  */
 export function AppSidebar({
   activeView,
   onSelectView,
+  customArtistCount = 0,
   isPipelineRunning,
   hasRecommendations,
   exportedPlaylistId,
@@ -55,16 +58,19 @@ export function AppSidebar({
     onCloseMobile();
   }
 
+  function handleSelectProfile() {
+    onSelectView('profile');
+    onCloseMobile();
+  }
+
   const bottomPaddingClass = hasDockedPlayer ? 'pb-28' : 'pb-5';
 
   function renderSidebarBody(isMobileDrawer) {
     return (
       <div className={`flex flex-col h-full bg-[#0e1014] border-r border-white/[0.07] px-4 pt-5 ${bottomPaddingClass}`}>
         <div className="flex items-center justify-between gap-2 px-2 pb-6">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-full bg-emerald-500 text-neutral-950 font-extrabold text-sm flex items-center justify-center shadow-md shadow-emerald-500/20 shrink-0">
-              ♫
-            </span>
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandLogo size={36} className="shrink-0 drop-shadow-[0_4px_12px_rgba(30,215,96,0.18)]" />
             <div className="min-w-0">
               <p className="text-sm font-extrabold text-white tracking-tight truncate leading-tight">
                 Spotify Recommender
@@ -115,18 +121,43 @@ export function AppSidebar({
               type="button"
               onClick={handleSelectCustom}
               aria-current={activeView === 'custom' ? 'page' : undefined}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all cursor-pointer ${getNavItemTone(activeView === 'custom')}`}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm transition-all cursor-pointer ${getNavItemTone(activeView === 'custom')}`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span
+                  className={`w-1 h-4 rounded-full transition-opacity ${
+                    activeView === 'custom' ? 'bg-emerald-400 opacity-100' : 'opacity-0'
+                  }`}
+                  aria-hidden="true"
+                ></span>
+                <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                </svg>
+                <span className="truncate">Custom Blend</span>
+              </span>
+              {customArtistCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 font-mono text-[10px] text-emerald-300">
+                  {customArtistCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSelectProfile}
+              aria-current={activeView === 'profile' ? 'page' : undefined}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all cursor-pointer ${getNavItemTone(activeView === 'profile')}`}
             >
               <span
                 className={`w-1 h-4 rounded-full transition-opacity ${
-                  activeView === 'custom' ? 'bg-emerald-400 opacity-100' : 'opacity-0'
+                  activeView === 'profile' ? 'bg-emerald-400 opacity-100' : 'opacity-0'
                 }`}
                 aria-hidden="true"
               ></span>
               <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
               </svg>
-              <span>Custom Blend</span>
+              <span>Profile Overview</span>
             </button>
           </nav>
 

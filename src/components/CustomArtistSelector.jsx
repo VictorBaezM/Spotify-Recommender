@@ -34,6 +34,8 @@ function getArtistThumbnailUrl(artist) {
 
 /**
  * Interactive debounced Spotify artist search and seed roster builder (up to 5 seeds).
+ * Search input sits cleanly at the top with live results directly beneath, followed
+ * by the chosen artist chips below so the interaction flow is immediately obvious.
  *
  * @param {{ tokenRef: object, selectedArtists: Array<object>, onAddArtist: Function, onRemoveArtist: Function }} props
  */
@@ -128,7 +130,7 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
     return (
       <div
         key={artist.id}
-        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-neutral-900 border border-neutral-800 text-sm font-medium text-white shadow-lg animate-scaleIn hover:border-neutral-700 transition-colors"
+        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.06] border border-white/12 text-sm font-medium text-white shadow-sm animate-scaleIn hover:border-white/25 transition-colors"
       >
         {thumbnailUrl ? (
           <img
@@ -137,12 +139,13 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
             className="w-5 h-5 rounded-full object-cover shrink-0"
           />
         ) : (
-          <span className="w-5 h-5 rounded-full bg-emerald-500/10 text-emerald-400 font-bold text-[10px] flex items-center justify-center shrink-0">♫</span>
+          <span className="w-5 h-5 rounded-full bg-emerald-500/15 text-emerald-400 font-bold text-[10px] flex items-center justify-center shrink-0">♫</span>
         )}
-        <span className="max-w-[120px] truncate text-xs font-semibold">{artist.name}</span>
+        <span className="max-w-[140px] truncate text-xs font-semibold">{artist.name}</span>
         <button
+          type="button"
           onClick={handleRemoveClick}
-          className="w-4 h-4 rounded-full bg-neutral-800 hover:bg-red-500/20 hover:text-red-400 text-neutral-400 flex items-center justify-center text-[10px] font-bold transition-all cursor-pointer shrink-0"
+          className="w-4 h-4 rounded-full bg-white/10 hover:bg-red-500/25 hover:text-red-300 text-neutral-400 flex items-center justify-center text-[10px] font-bold transition-all cursor-pointer shrink-0"
           aria-label={`Remove ${artist.name}`}
         >
           ✕
@@ -161,17 +164,18 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
     return (
       <button
         key={artist.id}
+        type="button"
         onClick={handleOptionClick}
-        className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-neutral-900 text-left transition-all duration-150 cursor-pointer"
+        className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/[0.06] text-left transition-all duration-150 cursor-pointer"
       >
         {imageUrl ? (
           <img
             src={imageUrl}
             alt={artist.name}
-            className="w-8 h-8 rounded-full object-cover shrink-0 border border-neutral-850"
+            className="w-8 h-8 rounded-full object-cover shrink-0 border border-white/10"
           />
         ) : (
-          <div className="w-8 h-8 rounded-full bg-neutral-900 border border-neutral-850 flex items-center justify-center shrink-0 font-bold text-xs text-neutral-400">
+          <div className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0 font-bold text-xs text-neutral-400">
             ♫
           </div>
         )}
@@ -179,7 +183,7 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
           <p className="text-xs font-bold text-white truncate leading-snug">{artist.name}</p>
           <p className="text-[10px] text-neutral-500 truncate leading-snug">Spotify Artist</p>
         </div>
-        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 border border-emerald-400/20 px-2 py-0.5 rounded-full shrink-0">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 rounded-full shrink-0">
           + Add
         </span>
       </button>
@@ -189,28 +193,18 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
   const isRosterFull = selectedArtists.length >= MAX_SEED_ARTISTS;
   const inputToneClass = isRosterFull
     ? 'border-white/[0.06] text-neutral-600 placeholder-neutral-600 cursor-not-allowed'
-    : 'border-white/10 focus:border-emerald-500 text-white placeholder-neutral-500';
+    : 'border-white/12 focus:border-emerald-500 text-white placeholder-neutral-500';
   const counterToneClass = isRosterFull ? 'text-emerald-400' : 'text-neutral-500';
 
   return (
     <div className="w-full space-y-4 animate-fadeIn">
       <div className="space-y-1 text-left">
-        <h4 className="text-sm font-bold text-white tracking-tight">Build Your Custom Blend</h4>
         <p className="text-xs text-neutral-400 leading-relaxed">
-          Pick up to 5 artists you like. We&apos;ll find unheard tracks shared with them across Spotify co-listening playlists.
+          Search Spotify below and pick up to 5 artists. We&apos;ll find unheard tracks shared with them across public playlists.
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-2.5">
-        {selectedArtists.map(renderSelectedChip)}
-
-        {selectedArtists.length === 0 && (
-          <div className="w-full py-3.5 text-center border border-dashed border-white/10 rounded-xl bg-[#0b0c0e]/50">
-            <span className="text-xs text-neutral-500 font-medium">No artists picked yet — search below to add up to 5 seeds.</span>
-          </div>
-        )}
-      </div>
-
+      {/* Search Bar FIRST so the user's primary input is immediately focused */}
       <div className="relative w-full" ref={dropdownRef}>
         <div className="relative flex items-center">
           <input
@@ -220,16 +214,17 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
             value={query}
             onChange={handleQueryChange}
             disabled={isRosterFull}
-            placeholder={isRosterFull ? '5/5 artists picked — remove one to swap' : 'Search Spotify artists... (e.g. Tame Impala, MGMT)'}
+            autoFocus
+            placeholder={isRosterFull ? '5/5 artists picked — remove one below to swap' : 'Search Spotify artists... (e.g. Tame Impala, MGMT)'}
             aria-label="Search Spotify artists"
-            className={`w-full py-2.5 px-4 pl-10 rounded-xl text-sm font-medium bg-[#0b0c0e] border focus:outline-none transition-all duration-200 ${inputToneClass}`}
+            className={`w-full py-2.5 px-4 pl-10 pr-14 rounded-xl text-sm font-medium bg-[#0b0c0e] border focus:outline-none transition-all duration-200 ${inputToneClass}`}
           />
-          <div className="absolute left-4 pointer-events-none select-none">
-            <svg className={`w-4.5 h-4.5 ${isRosterFull ? 'text-neutral-700' : 'text-neutral-500'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="absolute left-3.5 pointer-events-none select-none">
+            <svg className={`w-4 h-4 ${isRosterFull ? 'text-neutral-700' : 'text-neutral-500'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
           </div>
-          <div className="absolute right-4 select-none pointer-events-none">
+          <div className="absolute right-3.5 select-none pointer-events-none">
             {isSearching ? (
               <div className="w-4 h-4 border-2 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin"></div>
             ) : (
@@ -241,7 +236,7 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
         </div>
 
         {results.length > 0 && (
-          <div className="absolute left-0 right-0 mt-2 z-50 rounded-2xl bg-neutral-950/95 border border-neutral-800 shadow-2xl backdrop-blur-xl max-h-60 overflow-y-auto overflow-x-hidden p-1.5 animate-fadeIn">
+          <div className="mt-2 rounded-xl bg-[#0e1015] border border-white/10 shadow-xl max-h-52 overflow-y-auto p-1.5 animate-fadeIn">
             {results.map(renderResultOption)}
           </div>
         )}
@@ -249,9 +244,24 @@ export function CustomArtistSelector({ tokenRef, selectedArtists, onAddArtist, o
         {!isSearching && results.length === 0 && lastSearchedQuery && lastSearchedQuery === query.trim() && (
           <div
             role="status"
-            className="absolute left-0 right-0 mt-2 z-50 rounded-2xl bg-[#0f1115]/95 border border-white/10 shadow-2xl backdrop-blur-xl px-4 py-3 text-xs text-neutral-400 animate-fadeIn"
+            className="mt-2 rounded-xl bg-[#0e1015] border border-white/10 px-4 py-3 text-xs text-neutral-400 animate-fadeIn"
           >
             No matching Spotify artists found for &ldquo;{lastSearchedQuery}&rdquo;. Try another spelling.
+          </div>
+        )}
+      </div>
+
+      {/* Selected Artists BELOW the search bar — clean non-boxy status when empty */}
+      <div className="space-y-2 pt-1">
+        <p className="text-[11px] font-medium text-neutral-400">
+          {selectedArtists.length === 0
+            ? 'Selected artists will appear below once added.'
+            : `Selected artists (${selectedArtists.length}/${MAX_SEED_ARTISTS}):`}
+        </p>
+
+        {selectedArtists.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {selectedArtists.map(renderSelectedChip)}
           </div>
         )}
       </div>

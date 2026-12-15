@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { preloadSpotifyIframeApi } from './api/spotifyEmbedApi';
 import { useSpotifyToken } from './hooks/useSpotifyToken';
 import { usePipeline } from './hooks/usePipeline';
@@ -7,43 +7,17 @@ import { usePlaylistSync } from './hooks/usePlaylistSync';
 import { useToasts } from './hooks/useToasts';
 import { useLikedTracks } from './hooks/useLikedTracks';
 import { useUserPlaylists } from './hooks/useUserPlaylists';
+import { useProfileOverview } from './hooks/useProfileOverview';
 import { LoginScreen } from './components/LoginScreen';
 import { LoadingScreen } from './components/LoadingScreen';
 import { RecommendationGrid } from './components/RecommendationGrid';
+import { ProfileOverview } from './components/ProfileOverview';
 import { ErrorBanner } from './components/ErrorBanner';
-import { CustomArtistSelector } from './components/CustomArtistSelector';
-import { AutoProfilePanel } from './components/AutoProfilePanel';
 import { PreviewPlayerBar } from './components/PreviewPlayerBar';
 import { PlaylistPickerModal } from './components/PlaylistPickerModal';
+import { RunConfigModal } from './components/RunConfigModal';
 import { ToastContainer } from './components/ToastContainer';
 import { AppSidebar } from './components/AppSidebar';
-
-function formatCooldownText(seconds) {
-  const minutes = Math.floor(seconds / 60);
-  const remainder = String(seconds % 60).padStart(2, '0');
-  return `Cooldown: ${minutes}:${remainder}`;
-}
-
-function getCustomActionLabel(cooldown, selectedCount, recommendationCount) {
-  if (cooldown > 0) {
-    return formatCooldownText(cooldown);
-  }
-  if (selectedCount === 0) {
-    return 'Select at least 1 artist';
-  }
-  if (recommendationCount > 0) {
-    return 'Update Custom Blend';
-  }
-  return 'Generate Recommendations';
-}
-
-function getCustomActionButtonClasses(cooldown, selectedCount) {
-  const baseClasses = 'px-7 py-3 rounded-full font-bold text-xs uppercase tracking-wider transition-all duration-200 flex items-center justify-center gap-2';
-  if (cooldown > 0 || selectedCount === 0) {
-    return `${baseClasses} bg-white/[0.06] border border-white/10 text-neutral-500 cursor-not-allowed select-none`;
-  }
-  return `${baseClasses} bg-emerald-500 hover:bg-emerald-400 text-neutral-950 hover:scale-[1.02] active:scale-[0.98] shadow-lg shadow-emerald-500/15 cursor-pointer`;
-}
 
 function getVisibleWarnings(warnings, syncError, dismissedWarnings) {
   const combined = syncError ? [...warnings, syncError] : warnings;
@@ -68,10 +42,31 @@ function findTrackIndexInQueue(queue, trackId) {
   return -1;
 }
 
+function getMobileViewTitle(activeView) {
+  if (activeView === 'custom') {
+    return 'Custom Blend';
+  }
+  if (activeView === 'profile') {
+    return 'Profile Overview';
+  }
+  return 'Auto Profile';
+}
+
+function renderQueuedArtistChip(artist) {
+  return (
+    <span
+      key={artist.id}
+      className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/12 text-emerald-300 border border-emerald-500/25"
+    >
+      {artist.name}
+    </span>
+  );
+}
+
 /**
- * Root application shell coordinating Spotify authentication, persistent left sidebar
- * navigation (Auto Profile & Custom Blend), manual recommendation triggers,
- * custom native bottom preview player, one-click Liked Songs, and Playlist Picker.
+ * Root application shell coordinating Spotify authentication, minimal left sidebar
+ * navigation (Auto Profile, Custom Blend, Profile Overview), independent view batches,
+ * unified configure-and-confirm run submenu, custom bottom player, Liked Songs, and Playlist Picker.
  */
 function App() {
   const { token, tokenRef, loading: tokenLoading, error: tokenError, login, logout } = useSpotifyToken();
@@ -96,13 +91,47 @@ function App() {
   );
   const { toasts, addToast, dismissToast } = useToasts();
 
+  const [timeRange, setTimeRange] = useState('medium_term');
+  const [loadedTimeRange, setLoadedTimeRange] = useState('medium_term');
+  const [loadedMode, setLoadedMode] = useState('auto');
+  const [activeView, setActiveView] = useState('auto');
+  const [profilePeriod, setProfilePeriod] = useState('medium_term');
+  const [customArtists, setCustomArtists] = useState([]);
+  const [savedBatches, setSavedBatches] = useState({ auto: null, custom: null });
+  const [dismissedWarnings, setDismissedWarnings] = useState([]);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
+
+  const [previewState, setPreviewState] = useState({
+    track: null,
+    queue: [],
+    playNonce: 0,
+    playAction: 'play',
+  });
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+  const [playlistPickerTracks, setPlaylistPickerTracks] = useState([]);
+
+  const {
+    profile: userProfile,
+    topArtists: profileTopArtists,
+    topTracks: profileTopTracks,
+    loading: profileLoading,
+  } = useProfileOverview(token, tokenRef, activeView === 'profile', profilePeriod);
+
+  const visibleTracksForLibraryCheck = useMemo(function combineTracksForLikeHydration() {
+    if (activeView === 'profile') {
+      return [...recommendations, ...profileTopTracks];
+    }
+    return recommendations;
+  }, [activeView, recommendations, profileTopTracks]);
+
   const {
     likedMap,
     pendingMap: pendingLikeMap,
     needsScopeUpgrade,
     toggleLike,
     likeTracksBatch,
-  } = useLikedTracks(token, tokenRef, recommendations, addToast, login);
+  } = useLikedTracks(token, tokenRef, visibleTracksForLibraryCheck, addToast, login);
 
   const {
     playlists: userPlaylists,
@@ -115,23 +144,6 @@ function App() {
     createAndPopulatePlaylist,
   } = useUserPlaylists(token, tokenRef, addToast);
 
-  const [timeRange, setTimeRange] = useState('medium_term');
-  const [loadedTimeRange, setLoadedTimeRange] = useState('medium_term');
-  const [loadedMode, setLoadedMode] = useState('auto');
-  const [activeView, setActiveView] = useState('auto');
-  const [customArtists, setCustomArtists] = useState([]);
-  const [dismissedWarnings, setDismissedWarnings] = useState([]);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const [previewState, setPreviewState] = useState({
-    track: null,
-    queue: [],
-    playNonce: 0,
-    playAction: 'play',
-  });
-  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
-  const [playlistPickerTracks, setPlaylistPickerTracks] = useState([]);
-
   const initializedTokenRef = useRef(null);
 
   useEffect(function preloadEmbedApiWhenLoggedIn() {
@@ -140,7 +152,7 @@ function App() {
     }
   }, [token]);
 
-  // Run Auto Profile once on initial login only; subsequent runs are triggered manually by the user.
+  // Run Auto Profile once on initial login only; subsequent runs use the New Mix / New Blend submenu.
   useEffect(function runInitialAutoProfileOnce() {
     if (!token) {
       initializedTokenRef.current = null;
@@ -157,7 +169,7 @@ function App() {
   }, [token, run, abort]);
 
   useEffect(function registerEscapeForMobileMenu() {
-    if (!mobileMenuOpen || playlistPickerTracks.length > 0) {
+    if (!mobileMenuOpen || playlistPickerTracks.length > 0 || runMenuOpen) {
       return undefined;
     }
 
@@ -171,7 +183,7 @@ function App() {
     return function unregisterMenuEscape() {
       window.removeEventListener('keydown', handleMenuKeyDown);
     };
-  }, [mobileMenuOpen, playlistPickerTracks.length]);
+  }, [mobileMenuOpen, playlistPickerTracks.length, runMenuOpen]);
 
   function handleAddCustomArtist(artist) {
     setCustomArtists(function addIfNew(previous) {
@@ -183,7 +195,21 @@ function App() {
           return previous;
         }
       }
-      return [...previous, artist];
+      return [...previous, { id: artist.id, name: artist.name, images: artist.images }];
+    });
+  }
+
+  function handleAddArtistFromProfile(artist) {
+    handleAddCustomArtist(artist);
+    addToast({
+      type: 'success',
+      message: `Added "${artist.name}" to your Custom Blend seeds`,
+      action: {
+        label: 'Open Custom Blend',
+        onClick: function jumpToCustomBlend() {
+          setActiveView('custom');
+        },
+      },
     });
   }
 
@@ -208,27 +234,47 @@ function App() {
     });
   }
 
-  function handleRunAutoProfile() {
-    setDismissedWarnings([]);
-    setLoadedMode('auto');
-    setLoadedTimeRange(timeRange);
-    run(timeRange, null);
-  }
-
-  function handleRunCustomBlend() {
-    if (customArtists.length === 0) {
+  function snapshotCurrentBatchIfPresent() {
+    if (recommendations.length === 0) {
       return;
     }
-    setDismissedWarnings([]);
-    setLoadedMode('custom');
-    run(timeRange, customArtists);
+    const snapshot = {
+      tracks: recommendations,
+      seedArtists: seedArtists,
+      timeRange: loadedTimeRange,
+    };
+    setSavedBatches(function persistModeBatch(previous) {
+      return {
+        ...previous,
+        [loadedMode]: snapshot,
+      };
+    });
   }
 
-  function handleRefreshCurrentMix() {
-    if (activeView === 'custom' && customArtists.length > 0) {
-      handleRunCustomBlend();
+  function handleConfirmConfiguredRun() {
+    setRunMenuOpen(false);
+    setDismissedWarnings([]);
+    snapshotCurrentBatchIfPresent();
+
+    if (activeView === 'custom') {
+      if (customArtists.length === 0) {
+        return;
+      }
+      setLoadedMode('custom');
+      run(timeRange, customArtists);
     } else {
-      handleRunAutoProfile();
+      setLoadedMode('auto');
+      setLoadedTimeRange(timeRange);
+      run(timeRange, null);
+    }
+  }
+
+  function handleRetryPipeline() {
+    setDismissedWarnings([]);
+    if (loadedMode === 'custom' && customArtists.length > 0) {
+      run(timeRange, customArtists);
+    } else {
+      run(timeRange, null);
     }
   }
 
@@ -241,10 +287,15 @@ function App() {
       return;
     }
     setDismissedWarnings([]);
-    if (nextView === 'custom' && step >= 0) {
-      abort();
-    }
     setActiveView(nextView);
+  }
+
+  function handleOpenRunMenu() {
+    setRunMenuOpen(true);
+  }
+
+  function handleCloseRunMenu() {
+    setRunMenuOpen(false);
   }
 
   function handleOpenMobileMenu() {
@@ -339,17 +390,46 @@ function App() {
   }
 
   const isPipelineRunning = step >= 0;
+  const isRunningForActiveView = isPipelineRunning && loadedMode === activeView;
   const visibleWarnings = getVisibleWarnings(warnings, syncError, dismissedWarnings);
   const activePreviewTrack = previewState.track;
   const activePreviewTrackId = activePreviewTrack ? activePreviewTrack.id : null;
   const previewQueueIndex = findTrackIndexInQueue(previewState.queue, activePreviewTrackId);
   const mainBottomPadding = activePreviewTrack ? 'pb-36 md:pb-28' : 'pb-12';
+  const hasTopOverlay = playlistPickerTracks.length > 0 || runMenuOpen || mobileMenuOpen;
+
+  // Keep Auto Profile and Custom Blend tracklists strictly separate per view
+  let viewTracks = [];
+  let viewSeedArtists = [];
+  let viewTimeRange = loadedTimeRange;
+  if (activeView === 'auto') {
+    if (loadedMode === 'auto') {
+      viewTracks = recommendations;
+      viewSeedArtists = seedArtists;
+      viewTimeRange = loadedTimeRange;
+    } else if (savedBatches.auto) {
+      viewTracks = savedBatches.auto.tracks;
+      viewSeedArtists = savedBatches.auto.seedArtists;
+      viewTimeRange = savedBatches.auto.timeRange;
+    }
+  } else if (activeView === 'custom') {
+    if (loadedMode === 'custom') {
+      viewTracks = recommendations;
+      viewSeedArtists = seedArtists;
+    } else if (savedBatches.custom) {
+      viewTracks = savedBatches.custom.tracks;
+      viewSeedArtists = savedBatches.custom.seedArtists;
+    }
+  }
+
+  const runMenuMode = activeView === 'custom' ? 'custom' : 'auto';
 
   return (
     <div className="min-h-screen text-gray-200 flex flex-col lg:flex-row">
       <AppSidebar
         activeView={activeView}
         onSelectView={handleSelectView}
+        customArtistCount={customArtists.length}
         isPipelineRunning={isPipelineRunning}
         hasRecommendations={recommendations.length > 0}
         exportedPlaylistId={exportedPlaylistId}
@@ -375,7 +455,7 @@ function App() {
           </button>
 
           <span className="text-sm font-bold text-white tracking-tight truncate">
-            {activeView === 'custom' ? 'Custom Blend' : 'Auto Profile'}
+            {getMobileViewTitle(activeView)}
           </span>
 
           <span className="w-9" aria-hidden="true"></span>
@@ -397,95 +477,137 @@ function App() {
             </div>
           )}
 
-          {pipelineError && (
-            <ErrorBanner
-              error={pipelineError}
-              onRetry={handleRefreshCurrentMix}
-              onLogout={logout}
-              cooldown={cooldown}
+          {activeView === 'profile' ? (
+            <ProfileOverview
+              profile={userProfile}
+              topArtists={profileTopArtists}
+              topTracks={profileTopTracks}
+              period={profilePeriod}
+              loading={profileLoading}
+              onChangePeriod={setProfilePeriod}
+              customArtists={customArtists}
+              onAddArtistToBlend={handleAddArtistFromProfile}
+              activePreviewTrackId={activePreviewTrackId}
+              isPreviewPlaying={isPreviewPlaying}
+              onPreviewTrack={handlePreviewTrack}
+              likedMap={likedMap}
+              pendingLikeMap={pendingLikeMap}
+              onToggleLike={toggleLike}
+              onOpenPlaylistPicker={handleOpenPlaylistPicker}
             />
-          )}
+          ) : (
+            <>
+              {pipelineError && loadedMode === activeView && (
+                <ErrorBanner
+                  error={pipelineError}
+                  onRetry={handleRetryPipeline}
+                  onLogout={logout}
+                  cooldown={cooldown}
+                />
+              )}
 
-          {activeView === 'auto' && !isPipelineRunning && (
-            <AutoProfilePanel
-              timeRange={timeRange}
-              loadedTimeRange={loadedTimeRange}
-              seedArtists={seedArtists}
-              showSeedArtists={loadedMode === 'auto'}
-              isPipelineRunning={isPipelineRunning}
-              cooldown={cooldown}
-              onChangeTimeRange={handleChangeTimeRange}
-              onRunAutoProfile={handleRunAutoProfile}
-            />
-          )}
+              {isRunningForActiveView && (
+                <div className="py-4 space-y-4">
+                  <LoadingScreen step={step} progress={progress} steps={PIPELINE_STEPS} logs={logs} />
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={abort}
+                      className="px-4 py-2 text-xs font-semibold rounded-full border border-red-500/30 hover:border-red-400 bg-red-950/20 hover:bg-red-950/40 text-red-300 transition-all cursor-pointer"
+                      aria-label="Cancel recommendation engine"
+                    >
+                      Cancel Analysis
+                    </button>
+                  </div>
+                </div>
+              )}
 
-          {activeView === 'custom' && !isPipelineRunning && (
-            <section className="w-full bg-[#13161b] border border-white/[0.08] rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
-              <CustomArtistSelector
-                tokenRef={tokenRef}
-                selectedArtists={customArtists}
-                onAddArtist={handleAddCustomArtist}
-                onRemoveArtist={handleRemoveCustomArtist}
-              />
-              <div className="flex justify-end pt-3 border-t border-white/[0.07]">
-                <button
-                  type="button"
-                  onClick={handleRunCustomBlend}
-                  disabled={cooldown > 0 || customArtists.length === 0}
-                  className={getCustomActionButtonClasses(cooldown, customArtists.length)}
-                >
-                  {getCustomActionLabel(cooldown, customArtists.length, recommendations.length)}
-                </button>
-              </div>
-            </section>
-          )}
+              {!isRunningForActiveView && viewTracks.length > 0 && (
+                <div className="animate-fadeIn w-full">
+                  <RecommendationGrid
+                    recommendations={viewTracks}
+                    seedArtists={viewSeedArtists}
+                    activeView={activeView}
+                    mode={activeView}
+                    timeRange={viewTimeRange}
+                    warnings={loadedMode === activeView ? visibleWarnings : []}
+                    onDismissWarning={handleDismissWarning}
+                    onOpenRunMenu={handleOpenRunMenu}
+                    activePreviewTrackId={activePreviewTrackId}
+                    isPreviewPlaying={isPreviewPlaying}
+                    onPreviewTrack={handlePreviewTrack}
+                    likedMap={likedMap}
+                    pendingLikeMap={pendingLikeMap}
+                    onToggleLike={toggleLike}
+                    onLikeTracksBatch={likeTracksBatch}
+                    onOpenPlaylistPicker={handleOpenPlaylistPicker}
+                  />
+                </div>
+              )}
 
-          {isPipelineRunning && (
-            <div className="py-4 space-y-4">
-              <LoadingScreen step={step} progress={progress} steps={PIPELINE_STEPS} logs={logs} />
-              <div className="flex justify-center">
-                <button
-                  type="button"
-                  onClick={abort}
-                  className="px-4 py-2 text-xs font-semibold rounded-full border border-red-500/30 hover:border-red-400 bg-red-950/20 hover:bg-red-950/40 text-red-300 transition-all cursor-pointer"
-                  aria-label="Cancel recommendation engine"
-                >
-                  Cancel Analysis
-                </button>
-              </div>
-            </div>
-          )}
+              {!isRunningForActiveView && viewTracks.length === 0 && (!pipelineError || loadedMode !== activeView) && (
+                <div className="max-w-xl mx-auto rounded-2xl bg-[#13161b] border border-white/[0.08] py-12 px-6 text-center space-y-5 animate-fadeIn">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 text-emerald-400 flex items-center justify-center mx-auto">
+                    {activeView === 'custom' ? (
+                      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.9">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                      </svg>
+                    ) : (
+                      <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth="1.9">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v2m0 14v2m9-9h-2M5 12H3m15.364-6.364l-1.414 1.414M7.05 16.95l-1.414 1.414m12.728 0l-1.414-1.414M7.05 7.05L5.636 5.636" />
+                      </svg>
+                    )}
+                  </div>
 
-          {!isPipelineRunning && recommendations.length > 0 && (
-            <div className="animate-fadeIn w-full">
-              <RecommendationGrid
-                recommendations={recommendations}
-                mode={loadedMode}
-                timeRange={loadedTimeRange}
-                warnings={visibleWarnings}
-                onDismissWarning={handleDismissWarning}
-                activePreviewTrackId={activePreviewTrackId}
-                isPreviewPlaying={isPreviewPlaying}
-                onPreviewTrack={handlePreviewTrack}
-                likedMap={likedMap}
-                pendingLikeMap={pendingLikeMap}
-                onToggleLike={toggleLike}
-                onLikeTracksBatch={likeTracksBatch}
-                onOpenPlaylistPicker={handleOpenPlaylistPicker}
-              />
-            </div>
-          )}
+                  <div className="space-y-1.5">
+                    <h1 className="text-xl font-extrabold text-white tracking-tight">
+                      {activeView === 'custom' ? 'Build a Custom Blend' : 'Ready to Discover Unheard Music'}
+                    </h1>
+                    <p className="text-xs sm:text-sm text-neutral-400 leading-relaxed max-w-md mx-auto">
+                      {activeView === 'custom'
+                        ? 'Hand-pick up to 5 artists you want to blend—independent from your Auto Profile—and generate a custom set of unheard songs.'
+                        : 'Choose a timeframe from your Spotify listening history to generate fresh recommendations.'}
+                    </p>
+                  </div>
 
-          {!isPipelineRunning && recommendations.length === 0 && activeView === 'auto' && !pipelineError && (
-            <div className="rounded-2xl border border-dashed border-white/[0.08] py-12 px-6 text-center space-y-1.5">
-              <p className="text-sm font-semibold text-neutral-300">No recommendations loaded yet</p>
-              <p className="text-xs text-neutral-500">
-                Choose a timeframe above and click <strong className="text-neutral-300">Find New Songs</strong> to start discovering unheard tracks.
-              </p>
-            </div>
+                  {activeView === 'custom' && customArtists.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <p className="text-[11px] font-medium text-neutral-500">Queued artists:</p>
+                      <div className="flex flex-wrap justify-center gap-1.5">
+                        {customArtists.map(renderQueuedArtistChip)}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-center pt-1">
+                    <button
+                      type="button"
+                      onClick={handleOpenRunMenu}
+                      className="px-6 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-neutral-950 text-xs font-bold transition-all active:scale-95 cursor-pointer shadow-md shadow-emerald-500/15"
+                    >
+                      {activeView === 'custom' ? 'New Custom Blend' : 'New Mix'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </main>
       </div>
+
+      <RunConfigModal
+        isOpen={runMenuOpen}
+        mode={runMenuMode}
+        timeRange={timeRange}
+        tokenRef={tokenRef}
+        customArtists={customArtists}
+        cooldown={cooldown}
+        onChangeTimeRange={handleChangeTimeRange}
+        onAddCustomArtist={handleAddCustomArtist}
+        onRemoveCustomArtist={handleRemoveCustomArtist}
+        onConfirmRun={handleConfirmConfiguredRun}
+        onClose={handleCloseRunMenu}
+      />
 
       <PlaylistPickerModal
         isOpen={playlistPickerTracks.length > 0}
@@ -510,7 +632,7 @@ function App() {
         queueLength={previewState.queue.length}
         isLiked={Boolean(activePreviewTrackId && likedMap[activePreviewTrackId])}
         isLikePending={Boolean(activePreviewTrackId && pendingLikeMap[activePreviewTrackId])}
-        disableEscape={playlistPickerTracks.length > 0 || mobileMenuOpen}
+        disableEscape={hasTopOverlay}
         onPlaybackStateChange={setIsPreviewPlaying}
         onToggleLike={toggleLike}
         onOpenPlaylistPicker={handleOpenPlaylistPicker}

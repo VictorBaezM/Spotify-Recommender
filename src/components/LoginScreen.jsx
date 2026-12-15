@@ -1,3 +1,5 @@
+import { BrandLogo } from './BrandLogo';
+
 const FEATURE_HIGHLIGHTS = [
   {
     title: 'Instant Track Previews',
@@ -38,9 +40,7 @@ export function LoginScreen({ onLogin, error }) {
       <div className="w-full max-w-lg bg-neutral-900/60 backdrop-blur-xl rounded-3xl border border-neutral-800 p-8 md:p-12 shadow-2xl space-y-8 relative overflow-hidden transition-all duration-300 hover:border-neutral-700/80">
         <div className="space-y-4">
           <div className="flex justify-center">
-            <div className="flex items-center justify-center w-16 h-16 rounded-full bg-gradient-to-tr from-emerald-600 to-emerald-400 text-neutral-950 font-bold text-3xl shadow-lg shadow-emerald-500/20">
-              ♫
-            </div>
+            <BrandLogo size={64} className="drop-shadow-[0_8px_24px_rgba(30,215,96,0.22)]" />
           </div>
           <div className="space-y-2">
             <h1 className="text-3xl md:text-4xl font-extrabold tracking-tight text-white">

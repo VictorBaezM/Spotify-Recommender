@@ -96,6 +96,30 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
     useRateLimitCooldownMod.useRateLimitCooldown.mockReturnValue(0);
 
     spotifyApi.getCurrentUserId.mockResolvedValue('user-1');
+    spotifyApi.getCurrentUserProfile.mockResolvedValue({
+      id: 'user-1',
+      display_name: 'Victor',
+      country: 'US',
+      product: 'premium',
+      followers: { total: 42 },
+      images: [],
+      external_urls: { spotify: 'https://open.spotify.com/user/user-1' },
+    });
+    spotifyApi.getTopArtists.mockResolvedValue([
+      { id: 'ta-1', name: 'MYTH & ROID', genres: ['anime', 'j-rock'], popularity: 64, images: [] },
+      { id: 'ta-2', name: 'Mili', genres: ['anime', 'art pop'], popularity: 58, images: [] },
+    ]);
+    spotifyApi.getTopTracks.mockResolvedValue([
+      {
+        id: 'tt-1',
+        name: 'JINGO JUNGLE',
+        uri: 'spotify:track:tt-1',
+        duration_ms: 230000,
+        popularity: 68,
+        artists: [{ id: 'ta-1', name: 'MYTH & ROID' }],
+        album: { name: 'eYe\'s', images: [] },
+      },
+    ]);
     spotifyApi.getUserPlaylists.mockResolvedValue(OWNED_PLAYLISTS);
     spotifyApi.replacePlaylistTracks.mockResolvedValue({ snapshot_id: 'snap-1' });
     spotifyApi.updatePlaylistDetails.mockResolvedValue({ success: true });
@@ -393,23 +417,30 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
     });
   });
 
-  describe('Flow F — Left Sidebar Manual Timeframe Refresh & Layered Escape Stack', () => {
-    it('does not auto-reload when switching views or timeframe until clicking Apply & Find Songs, and layers Escape cleanly', async () => {
+  describe('Flow F — Unified New Mix Confirmation Submenu & Layered Escape Stack', () => {
+    it('opens New Mix submenu to pick timeframe with confirmation step, and layers Escape cleanly', async () => {
       const user = userEvent.setup();
       render(<App />);
 
-      // Initial mount triggers 1 auto run
+      // Initial mount triggers 1 auto run; inline Artists used shown directly under header
       expect(mockRun).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Artists used:')).toBeInTheDocument();
+      expect(screen.getByText(/MYTH & ROID, Zedd/)).toBeInTheDocument();
 
       // Switching Auto Profile <-> Custom Blend does NOT re-trigger load
       await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
       await user.click(screen.getByRole('button', { name: 'Auto Profile' }));
       expect(mockRun).toHaveBeenCalledTimes(1);
 
-      // Picking a new timeframe highlights manual "Apply & Find Songs" without auto-reloading
-      await user.click(screen.getByLabelText('Use top artists from All Time'));
+      // Open New Mix submenu -> select All Time -> Continue -> Confirm & Find Songs
+      await user.click(screen.getByRole('button', { name: 'New Mix' }));
+      const runDialog = screen.getByRole('dialog', { name: 'Configure Auto Profile' });
+      await user.click(within(runDialog).getByLabelText('Use top artists from All Time'));
       expect(mockRun).toHaveBeenCalledTimes(1);
-      await user.click(screen.getByRole('button', { name: 'Apply & Find Songs' }));
+
+      await user.click(within(runDialog).getByRole('button', { name: 'Continue' }));
+      expect(within(runDialog).getByText('Confirm New Mix')).toBeInTheDocument();
+      await user.click(within(runDialog).getByRole('button', { name: 'Confirm & Find Songs' }));
       expect(mockRun).toHaveBeenCalledTimes(2);
       expect(mockRun).toHaveBeenLastCalledWith('long_term', null);
 
@@ -441,18 +472,20 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
   });
 
   describe('Flow G — Custom Blend Empty Search Feedback & Pipeline Error / Cooldown States', () => {
-    it('shows explicit empty-search feedback for nonsense artist query and manages seed chips cleanly', async () => {
+    it('shows explicit empty-search feedback for nonsense artist query inside New Custom Blend submenu', async () => {
       const user = userEvent.setup();
       spotifyApi.searchArtist.mockResolvedValueOnce([]);
 
       render(<App />);
 
       await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
-      const searchInput = screen.getByLabelText('Search Spotify artists');
+      await user.click(screen.getByRole('button', { name: 'New Custom Blend' }));
+      const dialog = screen.getByRole('dialog', { name: 'Configure Custom Blend' });
+      const searchInput = within(dialog).getByLabelText('Search Spotify artists');
       await user.type(searchInput, 'zzzxxyy999111');
 
-      expect(await screen.findByText(/No matching Spotify artists found for “zzzxxyy999111”/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Select at least 1 artist/i })).toBeDisabled();
+      expect(await within(dialog).findByText(/No matching Spotify artists found for “zzzxxyy999111”/i)).toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'Continue' })).toBeDisabled();
     });
 
     it('renders ErrorBanner and locks retry button during active 429 rate-limit cooldown', () => {
@@ -472,6 +505,40 @@ describe('Spidered Feature Click-Flows & Monkey Stress Tests', () => {
       expect(screen.getByText('API Rate Cooldown Active')).toBeInTheDocument();
       const cooldownBtn = screen.getByRole('button', { name: /Cooldown: 00:45/i });
       expect(cooldownBtn).toBeDisabled();
+    });
+  });
+
+  describe('Flow H — Profile Overview Stats, Period Switch & Separate Custom Blend Workspace', () => {
+    it('displays account overview stats, switches periods, bridges + Blend to Custom Blend, and keeps Auto & Custom views distinct', async () => {
+      const user = userEvent.setup();
+      render(<App />);
+
+      // Custom Blend shows its own distinct studio screen instead of Auto Profile tracks
+      await user.click(screen.getByRole('button', { name: 'Custom Blend' }));
+      expect(screen.getByRole('heading', { level: 1, name: 'Build a Custom Blend' })).toBeInTheDocument();
+      expect(screen.queryByText('ENERGY')).not.toBeInTheDocument();
+
+      // Switch to Profile Overview -> displays account hero, stats, genres, top artists, top tracks
+      await user.click(screen.getByRole('button', { name: 'Profile Overview' }));
+      expect(await screen.findByRole('heading', { level: 1, name: 'Victor' })).toBeInTheDocument();
+      expect(screen.getByText('Top Genres')).toBeInTheDocument();
+      expect(screen.getByText('JINGO JUNGLE')).toBeInTheDocument();
+
+      // Switch timeframe to All Time -> queries Spotify for long_term stats
+      await user.click(screen.getByLabelText('View profile stats for All Time'));
+      await waitFor(() => {
+        expect(spotifyApi.getTopArtists).toHaveBeenCalledWith(expect.any(Object), 20, 'long_term');
+        expect(spotifyApi.getTopTracks).toHaveBeenCalledWith(expect.any(Object), 20, 'long_term');
+      });
+
+      // Add top artist directly to Custom Blend via "+ Blend" button
+      await user.click(screen.getByLabelText('Add MYTH & ROID to Custom Blend'));
+      expect(await screen.findByText(/Added "MYTH & ROID" to your Custom Blend seeds/i)).toBeInTheDocument();
+
+      // Jump to Custom Blend via the toast shortcut -> queued artist chip is waiting for the user
+      await user.click(screen.getByRole('button', { name: 'Open Custom Blend' }));
+      expect(screen.getByText('Queued artists:')).toBeInTheDocument();
+      expect(screen.getByText('MYTH & ROID')).toBeInTheDocument();
     });
   });
 });

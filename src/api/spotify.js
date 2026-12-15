@@ -291,20 +291,22 @@ export async function searchArtist(artistName, tokenRef) {
 }
 
 /**
- * Fetches the authenticated user's top tracks.
+ * Fetches the authenticated user's top tracks, optionally scoped to a Spotify time range.
  *
  * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
  * @param {number} [limit=50] - Maximum tracks to request.
+ * @param {string|null} [timeRange=null] - Optional Spotify time range (`short_term`, `medium_term`, `long_term`).
  * @returns {Promise<Array<object>>}
  */
-export async function getTopTracks(tokenRef, limit = 50) {
-  const cacheKey = `top_tracks_${limit}`;
+export async function getTopTracks(tokenRef, limit = 50, timeRange = null) {
+  const cacheKey = timeRange ? `top_tracks_${limit}_${timeRange}` : `top_tracks_${limit}`;
   const cached = getCachedValue(cacheKey);
   if (cached) {
     return cached;
   }
 
-  const data = await spotifyFetch(`/me/top/tracks?limit=${limit}`, tokenRef);
+  const query = timeRange ? `limit=${limit}&time_range=${timeRange}` : `limit=${limit}`;
+  const data = await spotifyFetch(`/me/top/tracks?${query}`, tokenRef);
   const items = (data && data.items) ? data.items : [];
   if (items.length > 0) {
     setCachedValue(cacheKey, items, 120_000);
@@ -484,6 +486,28 @@ export async function getPlaylistItems(playlistId, tokenRef, limit = 40) {
     setCachedValue(cacheKey, tracks, 300_000);
   }
   return tracks;
+}
+
+/**
+ * Fetches the authenticated Spotify user's profile via `GET /me`.
+ *
+ * @param {object} tokenRef - Mutable Spotify token ref or logging proxy.
+ * @returns {Promise<object|null>}
+ */
+export async function getCurrentUserProfile(tokenRef) {
+  const cacheKey = 'current_user_profile';
+  const cached = getCachedValue(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const data = await spotifyFetch('/me', tokenRef);
+  if (data && data.id) {
+    setCachedValue(cacheKey, data, 600_000);
+    setCachedValue('current_user_id', data.id, 86_400_000);
+    return data;
+  }
+  return null;
 }
 
 /**

@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   getTopArtists,
+  getTopTracks,
   searchArtist,
   searchPlaylists,
   getPlaylistItems,
   getArtistTracksViaSearch,
   getSavedTracks,
+  getCurrentUserProfile,
   getCurrentUserId,
   createPlaylist,
   updatePlaylistDetails,
@@ -403,6 +405,32 @@ describe('Spotify API Layer (2026 Personal Tier Compatible)', () => {
       2,
       'https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3At1',
       expect.objectContaining({ method: 'DELETE' })
+    );
+  });
+
+  it('fetches current user profile and timeframe-scoped top tracks for Profile Overview', async () => {
+    fetch
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({ id: 'u1', display_name: 'Victor', country: 'US', product: 'premium' }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({ items: [{ id: 'tr-short', name: 'Short Term Hit' }] }),
+      });
+
+    const profile = await getCurrentUserProfile(tokenRef);
+    expect(profile.display_name).toBe('Victor');
+    expect(fetch).toHaveBeenNthCalledWith(1, 'https://api.spotify.com/v1/me', expect.any(Object));
+
+    const tracks = await getTopTracks(tokenRef, 20, 'short_term');
+    expect(tracks).toEqual([{ id: 'tr-short', name: 'Short Term Hit' }]);
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      'https://api.spotify.com/v1/me/top/tracks?limit=20&time_range=short_term',
+      expect.any(Object)
     );
   });
 });
